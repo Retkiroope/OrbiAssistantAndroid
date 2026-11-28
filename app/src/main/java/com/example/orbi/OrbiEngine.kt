@@ -101,18 +101,20 @@ data class OrbiUiState(
     val sessionTokens: Int = 0,
     val hasGeminiKey1: Boolean = false,
     val hasGeminiKey2: Boolean = false,
-    val hasGroqKey: Boolean = false,
     val hasOpenRouterKey: Boolean = false,
     val hasClaudeKey: Boolean = false,
     val geminiKey1Preview: String? = null,
     val geminiKey2Preview: String? = null,
-    val groqKeyPreview: String? = null,
     val openRouterKeyPreview: String? = null,
     val claudeKeyPreview: String? = null,
     val keyTestBusy: Boolean = false,
     val keyTestMessage: String? = null,
     val keyTestOk: Boolean? = null,
     val discoveredGeminiModels: List<String> = emptyList(),
+    val discoveredOpenRouterFreeModels: List<String> = emptyList(),
+    val providerModelsBusy: Boolean = false,
+    val providerModelsMessage: String? = null,
+    val providerModelsOk: Boolean? = null,
     val accessibilityEnabled: Boolean = false,
     val overlayGranted: Boolean = false,
 ) {
@@ -121,8 +123,7 @@ data class OrbiUiState(
     val hasActiveProviderKey: Boolean
         get() = when (settings.provider) {
             Provider.ORBI_TOOLS -> true
-            Provider.GEMINI -> hasGeminiKey1 || hasGeminiKey2
-            Provider.GROQ -> hasGroqKey
+            Provider.GEMINI -> if (settings.freeOnly) hasGeminiKey1 else (hasGeminiKey2 || hasGeminiKey1)
             Provider.OPENROUTER -> hasOpenRouterKey
             Provider.CLAUDE -> hasClaudeKey
         }
@@ -179,12 +180,10 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
             customCommands = customCommandStore.all(),
             hasGeminiKey1 = keys.has(Provider.GEMINI, 1),
             hasGeminiKey2 = keys.has(Provider.GEMINI, 2),
-            hasGroqKey = keys.has(Provider.GROQ, 1),
             hasOpenRouterKey = keys.has(Provider.OPENROUTER, 1),
             hasClaudeKey = keys.has(Provider.CLAUDE, 1),
             geminiKey1Preview = keys.maskedPreview(Provider.GEMINI, 1),
             geminiKey2Preview = keys.maskedPreview(Provider.GEMINI, 2),
-            groqKeyPreview = keys.maskedPreview(Provider.GROQ, 1),
             openRouterKeyPreview = keys.maskedPreview(Provider.OPENROUTER, 1),
             claudeKeyPreview = keys.maskedPreview(Provider.CLAUDE, 1),
             accessibilityEnabled = OrbiAccessibilityService.isEnabled,
@@ -383,12 +382,10 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
             it.copy(
                 hasGeminiKey1 = keys.has(Provider.GEMINI, 1),
                 hasGeminiKey2 = keys.has(Provider.GEMINI, 2),
-                hasGroqKey = keys.has(Provider.GROQ, 1),
                 hasOpenRouterKey = keys.has(Provider.OPENROUTER, 1),
                 hasClaudeKey = keys.has(Provider.CLAUDE, 1),
                 geminiKey1Preview = keys.maskedPreview(Provider.GEMINI, 1),
                 geminiKey2Preview = keys.maskedPreview(Provider.GEMINI, 2),
-                groqKeyPreview = keys.maskedPreview(Provider.GROQ, 1),
                 openRouterKeyPreview = keys.maskedPreview(Provider.OPENROUTER, 1),
                 claudeKeyPreview = keys.maskedPreview(Provider.CLAUDE, 1),
                 keyTestMessage = null,
@@ -408,15 +405,30 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
         )
     }
 
-    fun testGeminiKeyAndFetchModels(index: Int = 1) {
-        val lang = _uiState.value.lang
-        val keyToTest = keys.get(Provider.GEMINI, index).ifBlank { keys.get(Provider.GEMINI, 1) }
+    fun testGeminiKeyAndFetchModels(index: Int = 0) {
+        val s = _uiState.value.settings
+        val lang = s.lang
+        val effectiveIdx = when {
+            index in 1..2 -> index
+            s.freeOnly -> 1
+            keys.has(Provider.GEMINI, 2) -> 2
+            else -> 1
+        }
+        val keyLabel = if (effectiveIdx == 1) {
+            lang.t("Key 1 (Free)", "Avain 1 (Ilmainen)")
+        } else {
+            lang.t("Key 2 (Paid)", "Avain 2 (Maksullinen)")
+        }
+        val keyToTest = keys.get(Provider.GEMINI, effectiveIdx)
         if (keyToTest.isBlank()) {
             _uiState.update {
                 it.copy(
                     keyTestBusy = false,
                     keyTestOk = false,
-                    keyTestMessage = lang.t("Save a Gemini API key first.", "Tallenna Gemini API -avain ensin."),
+                    keyTestMessage = lang.t(
+                        "Save Gemini $keyLabel first.",
+                        "Tallenna Gemini $keyLabel ensin.",
+                    ),
                 )
             }
             return
@@ -425,7 +437,10 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
             it.copy(
                 keyTestBusy = true,
                 keyTestOk = null,
-                keyTestMessage = lang.t("Testing key & fetching live models…", "Testataan avainta ja haetaan malleja…"),
+                keyTestMessage = lang.t(
+                    "Testing $keyLabel & fetching live models…",
+                    "Testataan ($keyLabel) ja haetaan malleja…",
+                ),
             )
         }
         scope.launch {
@@ -436,7 +451,7 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                 it.copy(
                     keyTestBusy = false,
                     keyTestOk = result.ok,
-                    keyTestMessage = result.message,
+                    keyTestMessage = "$keyLabel: ${result.message}",
                     discoveredGeminiModels = if (result.ok && result.modelIds.isNotEmpty()) {
                         result.modelIds
                     } else {
@@ -447,12 +462,60 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
         }
     }
 
+    fun setFreeOnly(freeOnly: Boolean) {
+        var updated = _uiState.value.settings.copy(freeOnly = freeOnly)
+        if (freeOnly) {
+            if (updated.provider == Provider.CLAUDE) {
+                updated = updated.copy(provider = Provider.GEMINI)
+            }
+            if (updated.provider == Provider.GEMINI) {
+                val isFree = Models.GEMINI.firstOrNull { it.id == updated.geminiModel }?.isFree == true
+                if (!isFree) {
+                    updated = updated.copy(geminiModel = Models.default(Provider.GEMINI))
+                }
+            }
+        }
+        updateSettings(updated)
+    }
+
+    fun fetchLiveProviderModels(provider: Provider) {
+        if (provider == Provider.GEMINI) {
+            testGeminiKeyAndFetchModels()
+            return
+        }
+        if (provider != Provider.OPENROUTER) return
+        val lang = _uiState.value.lang
+        val apiKey = keys.get(provider, 1)
+        _uiState.update {
+            it.copy(
+                providerModelsBusy = true,
+                providerModelsOk = null,
+                providerModelsMessage = lang.t(
+                    "Loading live free OpenRouter models…",
+                    "Haetaan toimivia ilmaisia OpenRouter-malleja…",
+                ),
+            )
+        }
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                OpenAiCompatBrain.fetchLiveFreeModels(provider, apiKey, lang)
+            }
+            _uiState.update { st ->
+                st.copy(
+                    providerModelsBusy = false,
+                    providerModelsOk = result.ok,
+                    providerModelsMessage = result.message,
+                    discoveredOpenRouterFreeModels = if (result.ok) result.modelIds else st.discoveredOpenRouterFreeModels,
+                )
+            }
+        }
+    }
+
     fun pickModel(provider: Provider, modelId: String) {
         val current = _uiState.value.settings
         val updated = when (provider) {
             Provider.ORBI_TOOLS -> current.copy(provider = Provider.ORBI_TOOLS)
             Provider.GEMINI -> current.copy(provider = Provider.GEMINI, geminiModel = modelId.trim())
-            Provider.GROQ -> current.copy(provider = Provider.GROQ, groqModel = modelId.trim())
             Provider.OPENROUTER -> current.copy(provider = Provider.OPENROUTER, openRouterModel = modelId.trim())
             Provider.CLAUDE -> current.copy(provider = Provider.CLAUDE, claudeModel = modelId.trim())
         }
@@ -1316,20 +1379,21 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
         }
     }
 
+    private fun activeGeminiKey(s: Settings): String =
+        if (s.freeOnly) {
+            keys.get(Provider.GEMINI, 1)
+        } else {
+            keys.get(Provider.GEMINI, 2).ifBlank { keys.get(Provider.GEMINI, 1) }
+        }
+
     private fun buildBrain(): Brain {
         val s = _uiState.value.settings
         return when (s.provider) {
             Provider.GEMINI -> GeminiBrain(
-                apiKey = keys.get(Provider.GEMINI, 1),
+                apiKey = activeGeminiKey(s),
                 model = s.geminiModel,
                 tools = actions,
-                secondaryApiKey = keys.get(Provider.GEMINI, 2),
-            )
-            Provider.GROQ -> OpenAiCompatBrain(
-                provider = Provider.GROQ,
-                apiKey = keys.get(Provider.GROQ, 1),
-                model = s.groqModel,
-                tools = actions,
+                secondaryApiKey = "",
             )
             Provider.OPENROUTER -> OpenAiCompatBrain(
                 provider = Provider.OPENROUTER,

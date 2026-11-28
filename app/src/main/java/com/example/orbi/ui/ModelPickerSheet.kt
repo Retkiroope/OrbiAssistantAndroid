@@ -37,6 +37,7 @@ import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.rememberModalBottomSheetState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -57,7 +58,8 @@ import com.example.ui.theme.OrbiThemeTokens
 fun ModelPickerSheet(
     state: OrbiUiState,
     onSelectModel: (Provider, String) -> Unit,
-    onFetchLiveModels: () -> Unit,
+    onToggleFreeOnly: (Boolean) -> Unit,
+    onFetchLiveModels: (Provider) -> Unit,
     onOpenSettings: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -65,9 +67,9 @@ fun ModelPickerSheet(
     val lang = state.lang
     val ext = OrbiThemeTokens.extended
     val availableProviders = if (state.settings.freeOnly) {
-        listOf(Provider.ORBI_TOOLS, Provider.GEMINI, Provider.GROQ, Provider.OPENROUTER)
+        listOf(Provider.ORBI_TOOLS, Provider.GEMINI, Provider.OPENROUTER)
     } else {
-        listOf(Provider.ORBI_TOOLS, Provider.GEMINI, Provider.GROQ, Provider.OPENROUTER, Provider.CLAUDE)
+        listOf(Provider.ORBI_TOOLS, Provider.GEMINI, Provider.OPENROUTER, Provider.CLAUDE)
     }
     var selectedTab by remember {
         mutableStateOf(
@@ -76,6 +78,20 @@ fun ModelPickerSheet(
         )
     }
     var customModelId by remember { mutableStateOf("") }
+
+    // Keep selectedTab valid if user toggles Free mode ON while viewing Claude
+    LaunchedEffect(state.settings.freeOnly) {
+        if (state.settings.freeOnly && selectedTab == Provider.CLAUDE) {
+            selectedTab = Provider.GEMINI
+        }
+    }
+
+    // Auto-fetch live $0 free models when switching to OpenRouter if not loaded yet
+    LaunchedEffect(selectedTab) {
+        if (selectedTab == Provider.OPENROUTER && state.discoveredOpenRouterFreeModels.isEmpty() && !state.providerModelsBusy) {
+            onFetchLiveModels(Provider.OPENROUTER)
+        }
+    }
 
     ModalBottomSheet(
         onDismissRequest = onDismiss,
@@ -102,20 +118,47 @@ fun ModelPickerSheet(
                     style = MaterialTheme.typography.titleLarge,
                     color = MaterialTheme.colorScheme.onSurface,
                 )
-                if (state.settings.freeOnly) {
-                    Text(
-                        text = lang.t("FREE ONLY", "VAIN ILMAISET"),
-                        style = MaterialTheme.typography.labelSmall,
-                        color = MaterialTheme.colorScheme.primary,
+                // Quick Free (Key 1) vs All Models (Key 2) toggle
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .padding(3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(2.dp),
+                ) {
+                    val freeActive = state.settings.freeOnly
+                    Box(
                         modifier = Modifier
                             .clip(RoundedCornerShape(8.dp))
-                            .background(MaterialTheme.colorScheme.primaryContainer)
-                            .padding(horizontal = 8.dp, vertical = 4.dp),
-                    )
+                            .background(if (freeActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant)
+                            .clickable { onToggleFreeOnly(true) }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                            .testTag("picker_mode_free"),
+                    ) {
+                        Text(
+                            text = lang.t("Free · K1", "Ilmainen · A1"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (freeActive) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (!freeActive) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant)
+                            .clickable { onToggleFreeOnly(false) }
+                            .padding(horizontal = 10.dp, vertical = 5.dp)
+                            .testTag("picker_mode_all"),
+                    ) {
+                        Text(
+                            text = lang.t("All · K2", "Kaikki · A2"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (!freeActive) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
 
-            // Horizontally scrollable provider tabs: OrbiTools | Gemini | Groq | OpenRouter | Claude
+            // Horizontally scrollable provider tabs: OrbiTools | Gemini | OpenRouter | Claude
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -130,8 +173,7 @@ fun ModelPickerSheet(
                     val accent = providerAccent(provider)
                     val ready = when (provider) {
                         Provider.ORBI_TOOLS -> true
-                        Provider.GEMINI -> state.hasGeminiKey1 || state.hasGeminiKey2
-                        Provider.GROQ -> state.hasGroqKey
+                        Provider.GEMINI -> if (state.settings.freeOnly) state.hasGeminiKey1 else (state.hasGeminiKey2 || state.hasGeminiKey1)
                         Provider.OPENROUTER -> state.hasOpenRouterKey
                         Provider.CLAUDE -> state.hasClaudeKey
                     }
@@ -173,8 +215,7 @@ fun ModelPickerSheet(
 
             val providerHasKey = when (selectedTab) {
                 Provider.ORBI_TOOLS -> true
-                Provider.GEMINI -> state.hasGeminiKey1 || state.hasGeminiKey2
-                Provider.GROQ -> state.hasGroqKey
+                Provider.GEMINI -> if (state.settings.freeOnly) state.hasGeminiKey1 else (state.hasGeminiKey2 || state.hasGeminiKey1)
                 Provider.OPENROUTER -> state.hasOpenRouterKey
                 Provider.CLAUDE -> state.hasClaudeKey
             }
@@ -202,14 +243,17 @@ fun ModelPickerSheet(
                     Spacer(Modifier.width(10.dp))
                     Text(
                         text = when (selectedTab) {
-                            Provider.GEMINI -> lang.t(
-                                "No Gemini key yet — tap to add free key (aistudio.google.com)",
-                                "Ei Gemini-avainta — lisää ilmainen avain Asetuksissa (aistudio.google.com)",
-                            )
-                            Provider.GROQ -> lang.t(
-                                "No Groq key yet — tap to add free high-limit key (console.groq.com)",
-                                "Ei Groq-avainta — lisää ilmainen korkean rajan avain (console.groq.com)",
-                            )
+                            Provider.GEMINI -> if (state.settings.freeOnly) {
+                                lang.t(
+                                    "No Gemini Key 1 (Free) yet — tap to add in Settings (aistudio.google.com)",
+                                    "Ei Gemini-avainta 1 (ilmainen) — lisää Asetuksissa (aistudio.google.com)",
+                                )
+                            } else {
+                                lang.t(
+                                    "No Gemini key yet — tap to add Key 2 (Paid) or Key 1 (Free) in Settings",
+                                    "Ei Gemini-avainta — lisää Avain 2 (maksullinen) tai Avain 1 Asetuksissa",
+                                )
+                            }
                             Provider.OPENROUTER -> lang.t(
                                 "No OpenRouter key yet — tap to add free key (openrouter.ai)",
                                 "Ei OpenRouter-avainta — lisää ilmainen avain Asetuksissa (openrouter.ai)",
@@ -223,6 +267,26 @@ fun ModelPickerSheet(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
+            } else if (selectedTab == Provider.GEMINI) {
+                val activeKeyBadge = if (state.settings.freeOnly) {
+                    lang.t("Active: Gemini Key 1 (Free models)", "Käytössä: Gemini-avain 1 (Ilmaiset mallit)")
+                } else if (state.hasGeminiKey2) {
+                    lang.t("Active: Gemini Key 2 (Paid / All models)", "Käytössä: Gemini-avain 2 (Maksulliset / Kaikki)")
+                } else {
+                    lang.t(
+                        "Using Key 1 — add Key 2 in Settings to separate paid billing",
+                        "Käytössä Avain 1 — lisää Avain 2 Asetuksissa maksullisille malleille",
+                    )
+                }
+                Text(
+                    text = activeKeyBadge,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f))
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                )
             }
 
             val models = Models.forProvider(selectedTab, state.settings.freeOnly)
@@ -289,8 +353,24 @@ fun ModelPickerSheet(
                 }
             }
 
-            // Live API model discovery for Gemini keys
-            if (selectedTab == Provider.GEMINI && providerHasKey) {
+            // Live API model discovery for Gemini and OpenRouter (verified $0 free models)
+            val supportsLiveFetch = (selectedTab == Provider.GEMINI && providerHasKey) ||
+                selectedTab == Provider.OPENROUTER
+
+            if (supportsLiveFetch) {
+                val isBusy = if (selectedTab == Provider.GEMINI) state.keyTestBusy else state.providerModelsBusy
+                val fetchMsg = if (selectedTab == Provider.GEMINI) state.keyTestMessage else state.providerModelsMessage
+                val fetchOk = if (selectedTab == Provider.GEMINI) state.keyTestOk else state.providerModelsOk
+                val liveIds = when (selectedTab) {
+                    Provider.GEMINI -> state.discoveredGeminiModels.filter { id -> Models.GEMINI.none { it.id == id } }
+                    Provider.OPENROUTER -> state.discoveredOpenRouterFreeModels
+                    else -> emptyList()
+                }
+                val sectionLabel = when (selectedTab) {
+                    Provider.OPENROUTER -> lang.t("LIVE $0 FREE MODELS RIGHT NOW", "NYT TOIMIVAT 0 € ILMAISMALLIT")
+                    else -> lang.t("LIVE MODELS ON YOUR KEY", "AVAIMELLASI SAATAVILLA OLEVAT")
+                }
+
                 Spacer(Modifier.height(2.dp))
                 Row(
                     modifier = Modifier.fillMaxWidth(),
@@ -298,13 +378,13 @@ fun ModelPickerSheet(
                     horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
-                        text = lang.t("LIVE MODELS ON YOUR KEY", "AVAIMELLASI SAATAVILLA OLEVAT"),
+                        text = sectionLabel,
                         style = MaterialTheme.typography.labelSmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
                     OutlinedButton(
-                        onClick = onFetchLiveModels,
-                        enabled = !state.keyTestBusy,
+                        onClick = { onFetchLiveModels(selectedTab) },
+                        enabled = !isBusy,
                         contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                         shape = RoundedCornerShape(10.dp),
                         modifier = Modifier.testTag("fetch_live_models_button"),
@@ -316,49 +396,46 @@ fun ModelPickerSheet(
                         )
                         Spacer(Modifier.width(4.dp))
                         Text(
-                            text = if (state.keyTestBusy) lang.t("Loading…", "Haetaan…") else lang.t("Refresh", "Hae"),
+                            text = if (isBusy) lang.t("Loading…", "Haetaan…") else lang.t("Refresh", "Hae"),
                             style = MaterialTheme.typography.labelSmall,
                         )
                     }
                 }
 
-                state.keyTestMessage?.let { msg ->
+                fetchMsg?.let { msg ->
                     Text(
                         text = msg,
                         style = MaterialTheme.typography.bodySmall,
-                        color = when (state.keyTestOk) {
-                            true -> MaterialTheme.colorScheme.primary
+                        color = when (fetchOk) {
+                            true -> accent
                             false -> MaterialTheme.colorScheme.error
                             null -> MaterialTheme.colorScheme.onSurfaceVariant
                         },
                     )
                 }
 
-                val extraModels = state.discoveredGeminiModels.filter { id ->
-                    Models.GEMINI.none { it.id == id }
-                }
-                if (extraModels.isNotEmpty()) {
+                if (liveIds.isNotEmpty()) {
                     FlowRow(
                         modifier = Modifier.fillMaxWidth(),
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        extraModels.forEach { id ->
-                            val isSelected = state.settings.provider == Provider.GEMINI && state.settings.model == id
+                        liveIds.forEach { id ->
+                            val isSelected = state.settings.provider == selectedTab && state.settings.model == id
                             Box(
                                 modifier = Modifier
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(
-                                        if (isSelected) MaterialTheme.colorScheme.primaryContainer
+                                        if (isSelected) accent.copy(alpha = 0.16f)
                                         else MaterialTheme.colorScheme.surfaceVariant
                                     )
                                     .border(
                                         1.dp,
-                                        if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                        if (isSelected) accent else MaterialTheme.colorScheme.outlineVariant,
                                         RoundedCornerShape(10.dp),
                                     )
                                     .clickable {
-                                        onSelectModel(Provider.GEMINI, id)
+                                        onSelectModel(selectedTab, id)
                                         onDismiss()
                                     }
                                     .padding(horizontal = 10.dp, vertical = 7.dp),
@@ -366,7 +443,7 @@ fun ModelPickerSheet(
                                 Text(
                                     text = id,
                                     style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                                    color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                    color = if (isSelected) accent else MaterialTheme.colorScheme.onSurface,
                                 )
                             }
                         }
@@ -397,7 +474,6 @@ fun ModelPickerSheet(
                             Text(
                                 text = when (selectedTab) {
                                     Provider.GEMINI -> "e.g. gemini-3.8-flash"
-                                    Provider.GROQ -> "e.g. llama-3.3-70b-versatile"
                                     Provider.OPENROUTER -> "e.g. openrouter/free"
                                     else -> "e.g. claude-sonnet-5-5"
                                 },
@@ -437,7 +513,6 @@ fun ModelPickerSheet(
 internal fun providerAccent(provider: Provider) = when (provider) {
     Provider.ORBI_TOOLS -> MaterialTheme.colorScheme.secondary
     Provider.GEMINI -> MaterialTheme.colorScheme.primary
-    Provider.GROQ -> OrbiThemeTokens.extended.thinking
     Provider.OPENROUTER -> OrbiThemeTokens.extended.speaking
     Provider.CLAUDE -> OrbiThemeTokens.extended.claudeAccent
 }

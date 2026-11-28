@@ -98,8 +98,12 @@ fun UsageScreen(
                         Text(
                             text = when (s.provider) {
                                 Provider.ORBI_TOOLS -> l.t("On-device local tools · Unlimited · Zero API calls", "Paikalliset työkalut · Rajaton · Ei API-kutsuja")
-                                Provider.GEMINI -> "Google AI Studio · ${s.model}"
-                                Provider.GROQ -> "Groq Cloud (Free Tier) · ${s.model}"
+                                Provider.GEMINI -> {
+                                    val keyTag = if (s.freeOnly) l.t("Key 1 Free", "Avain 1 Ilmainen")
+                                    else if (state.hasGeminiKey2) l.t("Key 2 Paid", "Avain 2 Maksullinen")
+                                    else l.t("Key 1", "Avain 1")
+                                    "Google AI Studio ($keyTag) · ${s.model}"
+                                }
                                 Provider.OPENROUTER -> "OpenRouter (Free Tier) · ${s.model}"
                                 Provider.CLAUDE -> "Anthropic · ${s.model}"
                             },
@@ -166,16 +170,12 @@ fun UsageScreen(
                         detail = l.t("Unlimited · 0 API usage — runs all local phone, math, timer & accessibility commands", "Rajaton · 0 API-kutsua — kaikki paikalliset puhelin-, laskin-, ajastin- ja näyttökomennot"),
                     )
                     QuotaLine(
-                        name = "Groq Free Tier (Llama 3.1 8B / 3.3 70B / Qwen 3)",
-                        detail = l.t("Ultra-fast · up to 14,400 req/day free (Llama 3.1 8B) or 1,000 req/day (70B / Qwen 3) · console.groq.com", "Huippunopea · jopa 14 400 pyyntöä/vrk ilmaiseksi (8B) tai 1 000/vrk (70B / Qwen 3) · console.groq.com"),
+                        name = "OpenRouter Free (openrouter/free & live $0 models)",
+                        detail = l.t("50 free req/day (1,000/day with $10 credit) — openrouter/free auto-routes to live $0 models · openrouter.ai", "50 ilmaista pyyntöä/vrk — openrouter/free valitsee aina toimivan 0 € mallin · openrouter.ai"),
                     )
                     QuotaLine(
-                        name = "OpenRouter Free (:free & openrouter/free)",
-                        detail = l.t("50 free req/day (1,000/day with $10 credit) across Llama 3.3, DeepSeek R1 & Mistral · openrouter.ai", "50 ilmaista pyyntöä/vrk (Llama 3.3, DeepSeek R1, Mistral) · openrouter.ai"),
-                    )
-                    QuotaLine(
-                        name = "Gemini 3.5 / 3.1 Flash-Lite & 3.8 Flash",
-                        detail = l.t("Google AI Studio free tier · full tool calling · Key 2 rotates automatically on busy errors", "Google AI Studio ilmainen taso · täysi työkalutuki · Avain 2 vuorottelee automaattisesti"),
+                        name = "Gemini Key 1 (Free) & Key 2 (Paid / All models)",
+                        detail = l.t("Free mode strictly uses Key 1 (never touches Paid Key 2). All-models mode switches to Key 2.", "Ilmaistila käyttää vain Avainta 1 (ei koske Avain 2:een). Kaikki mallit -tila käyttää Avainta 2."),
                     )
                     Text(
                         text = l.t(
@@ -197,7 +197,6 @@ fun UsageScreen(
                         onClick = {
                             val url = when (s.provider) {
                                 Provider.CLAUDE -> "https://console.anthropic.com"
-                                Provider.GROQ -> "https://console.groq.com/keys"
                                 Provider.OPENROUTER -> "https://openrouter.ai/keys"
                                 else -> "https://aistudio.google.com/rate-limit"
                             }
@@ -215,7 +214,6 @@ fun UsageScreen(
                         Text(
                             when (s.provider) {
                                 Provider.CLAUDE -> "Claude Console ↗"
-                                Provider.GROQ -> "Groq Console ↗"
                                 Provider.OPENROUTER -> "OpenRouter ↗"
                                 else -> "AI Studio Limits ↗"
                             }

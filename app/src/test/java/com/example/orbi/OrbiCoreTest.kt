@@ -113,7 +113,7 @@ class OrbiCoreTest {
     }
 
     @Test
-    fun modelsRemoveBrokenGemini25AndGemmaAndIncludeFreeGroqAndOpenRouter() {
+    fun modelsRemoveBrokenGemini25GemmaAndGroqAndIncludeFreeOpenRouter() {
         // Broken Gemini 2.5 and Gemma models auto-migrate to Gemini 3.8 Flash
         assertEquals("gemini-3.8-flash", Models.resolve(Provider.GEMINI, "gemini-2.5-flash"))
         assertEquals("gemini-3.8-flash", Models.resolve(Provider.GEMINI, "gemma-3-27b-it"))
@@ -125,9 +125,8 @@ class OrbiCoreTest {
         assertTrue(Models.forProvider(Provider.GEMINI).none { it.id.startsWith("gemini-2.") || it.id.startsWith("gemma-") })
         assertTrue(Models.forProvider(Provider.GEMINI, freeOnly = true).all { it.isFree })
 
-        // Free Groq and OpenRouter catalogs are present
-        val groqModels = Models.forProvider(Provider.GROQ, freeOnly = true)
-        assertTrue(groqModels.isNotEmpty() && groqModels.all { it.isFree })
+        // Removed Groq provider safely falls back to Gemini; free OpenRouter catalog is present
+        assertEquals(Provider.GEMINI, Provider.of("groq"))
         val orModels = Models.forProvider(Provider.OPENROUTER, freeOnly = true)
         assertTrue(orModels.isNotEmpty() && orModels.all { it.isFree })
     }

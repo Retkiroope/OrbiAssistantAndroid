@@ -516,8 +516,8 @@ private fun EmptyHeroState(
                     )
                     Text(
                         text = lang.t(
-                            "Instant phone commands work offline. Add a free Gemini, Groq, or OpenRouter key in Settings for AI answers.",
-                            "Pikakomennot toimivat jo ilman avainta. Lisää ilmainen Gemini-, Groq- tai OpenRouter-avain Asetuksissa.",
+                            "Instant phone commands work offline. Add a free Gemini or OpenRouter key in Settings for AI answers.",
+                            "Pikakomennot toimivat jo ilman avainta. Lisää ilmainen Gemini- tai OpenRouter-avain Asetuksissa.",
                         ),
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -689,11 +689,10 @@ private fun MessageBubble(
                 val modelText = turn.model.orEmpty()
                 val badgeColor = when {
                     modelText.contains("Claude", ignoreCase = true) -> ext.claudeAccent
-                    modelText.contains("Llama", ignoreCase = true) ||
-                        modelText.contains("Qwen", ignoreCase = true) ||
-                        modelText.contains("Groq", ignoreCase = true) -> ext.thinking
                     modelText.contains("DeepSeek", ignoreCase = true) ||
                         modelText.contains("Mistral", ignoreCase = true) ||
+                        modelText.contains("Llama", ignoreCase = true) ||
+                        modelText.contains("Qwen", ignoreCase = true) ||
                         modelText.contains("OpenRouter", ignoreCase = true) -> ext.speaking
                     modelText.contains("Instant", ignoreCase = true) ||
                         modelText.contains("OrbiTools", ignoreCase = true) -> MaterialTheme.colorScheme.secondary

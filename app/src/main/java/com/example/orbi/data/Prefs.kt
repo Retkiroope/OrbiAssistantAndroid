@@ -16,7 +16,6 @@ import javax.crypto.spec.GCMParameterSpec
 data class Settings(
     val provider: Provider = Provider.GEMINI,
     val geminiModel: String = Models.default(Provider.GEMINI),
-    val groqModel: String = Models.default(Provider.GROQ),
     val openRouterModel: String = Models.default(Provider.OPENROUTER),
     val claudeModel: String = Models.default(Provider.CLAUDE),
     val freeOnly: Boolean = false,
@@ -33,7 +32,6 @@ data class Settings(
         get() = when (provider) {
             Provider.ORBI_TOOLS -> Models.ORBI_TOOLS_ID
             Provider.GEMINI -> geminiModel
-            Provider.GROQ -> groqModel
             Provider.OPENROUTER -> openRouterModel
             Provider.CLAUDE -> claudeModel
         }
@@ -45,7 +43,6 @@ class Prefs(context: Context) {
     fun load(): Settings = Settings(
         provider = Provider.of(sp.getString("brain", null)),
         geminiModel = Models.resolve(Provider.GEMINI, sp.getString("gemini_model", null)),
-        groqModel = Models.resolve(Provider.GROQ, sp.getString("groq_model", null)),
         openRouterModel = Models.resolve(Provider.OPENROUTER, sp.getString("openrouter_model", null)),
         claudeModel = Models.resolve(Provider.CLAUDE, sp.getString("claude_model", null)),
         freeOnly = sp.getBoolean("free_only", false),
@@ -63,7 +60,6 @@ class Prefs(context: Context) {
         sp.edit()
             .putString("brain", s.provider.id)
             .putString("gemini_model", s.geminiModel)
-            .putString("groq_model", s.groqModel)
             .putString("openrouter_model", s.openRouterModel)
             .putString("claude_model", s.claudeModel)
             .putBoolean("free_only", s.freeOnly)

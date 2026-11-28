@@ -13,7 +13,6 @@ enum class Lang(val code: String, val speechTag: String) {
 
 enum class Provider(val id: String, val maker: String, val displayName: String) {
     GEMINI("gemini", "Google", "Gemini"),
-    GROQ("groq", "Groq", "Groq"),
     OPENROUTER("openrouter", "OpenRouter", "OpenRouter"),
     CLAUDE("claude", "Anthropic", "Claude"),
     ORBI_TOOLS("orbi_tools", "Orbi", "OrbiTools");
@@ -143,80 +142,14 @@ object Models {
         ),
     )
 
-    val GROQ: List<ModelInfo> = listOf(
-        ModelInfo(
-            id = "llama-3.3-70b-versatile",
-            label = "Llama 3.3 70B",
-            provider = Provider.GROQ,
-            hintEn = "Ultra-fast & smart with phone tools (~1,000 free req/day on console.groq.com).",
-            hintFi = "Huippunopea ja älykäs työkaluilla (~1 000 ilmaista pyyntöä/vrk, console.groq.com).",
-            tierTag = "FREE · FAST",
-            isFree = true,
-        ),
-        ModelInfo(
-            id = "llama-3.1-8b-instant",
-            label = "Llama 3.1 8B Instant",
-            provider = Provider.GROQ,
-            hintEn = "Massive free quota (up to ~14,400 req/day!) — near-instant replies & tools.",
-            hintFi = "Valtava ilmaiskiintiö (jopa ~14 400 pyyntöä/vrk!) — lähes välitön vastaus.",
-            tierTag = "14K/DAY FREE",
-            isFree = true,
-        ),
-        ModelInfo(
-            id = "meta-llama/llama-4-scout-17b-16e-instruct",
-            label = "Llama 4 Scout",
-            provider = Provider.GROQ,
-            hintEn = "Modern Llama 4 MoE model with fast free-tier inference on Groq.",
-            hintFi = "Moderni Llama 4 MoE -malli nopealla Groq-ilmaistasolla.",
-            tierTag = "FREE · GEN 4",
-            isFree = true,
-        ),
-        ModelInfo(
-            id = "qwen/qwen3-32b",
-            label = "Qwen 3 32B",
-            provider = Provider.GROQ,
-            hintEn = "Strong multilingual/Finnish & step-by-step reasoning (shows collapsible thinking).",
-            hintFi = "Vahva suomi & päättely (näyttää avattavan ajatteluketjun).",
-            tierTag = "FREE · THINK",
-            isFree = true,
-        ),
-    )
-
     val OPENROUTER: List<ModelInfo> = listOf(
         ModelInfo(
             id = "openrouter/free",
             label = "OpenRouter Auto Free",
             provider = Provider.OPENROUTER,
-            hintEn = "Automatically routes to the best currently available free model (never 404s).",
-            hintFi = "Valitsee automaattisesti parhaan saatavilla olevan ilmaismallin (ei 404-virheitä).",
+            hintEn = "Always $0 free — automatically picks the best currently live free model (never charges or 404s).",
+            hintFi = "Aina 0 € ilmainen — valitsee automaattisesti parhaan nyt toimivan ilmaismallin (ei maksuja eikä 404-virheitä).",
             tierTag = "AUTO FREE",
-            isFree = true,
-        ),
-        ModelInfo(
-            id = "meta-llama/llama-3.3-70b-instruct:free",
-            label = "Llama 3.3 70B Free",
-            provider = Provider.OPENROUTER,
-            hintEn = "Smart 70B model on OpenRouter's free tier (openrouter.ai).",
-            hintFi = "Älykäs 70B-malli OpenRouterin ilmaistasolla (openrouter.ai).",
-            tierTag = "FREE · 70B",
-            isFree = true,
-        ),
-        ModelInfo(
-            id = "deepseek/deepseek-r1-0528:free",
-            label = "DeepSeek R1 Free",
-            provider = Provider.OPENROUTER,
-            hintEn = "Deep reasoning model with collapsible Thought Process (free tier).",
-            hintFi = "Syvä päättelymalli avattavalla ajatteluketjulla (ilmaistaso).",
-            tierTag = "FREE · THINK",
-            isFree = true,
-        ),
-        ModelInfo(
-            id = "mistralai/mistral-small-3.1-24b-instruct:free",
-            label = "Mistral Small 3.1 Free",
-            provider = Provider.OPENROUTER,
-            hintEn = "Crisp European multilingual model (great Finnish/English) on free tier.",
-            hintFi = "Terävä eurooppalainen monikielinen malli ilmaistasolla.",
-            tierTag = "FREE · EU",
             isFree = true,
         ),
     )
@@ -251,13 +184,12 @@ object Models {
         ),
     )
 
-    val ALL: List<ModelInfo> = ORBI_TOOLS + GEMINI + GROQ + OPENROUTER + CLAUDE
+    val ALL: List<ModelInfo> = ORBI_TOOLS + GEMINI + OPENROUTER + CLAUDE
 
     fun forProvider(p: Provider, freeOnly: Boolean = false): List<ModelInfo> {
         val list = when (p) {
             Provider.ORBI_TOOLS -> ORBI_TOOLS
             Provider.GEMINI -> GEMINI
-            Provider.GROQ -> GROQ
             Provider.OPENROUTER -> OPENROUTER
             Provider.CLAUDE -> CLAUDE
         }
@@ -266,12 +198,21 @@ object Models {
 
     fun default(p: Provider): String = forProvider(p).first().id
 
+    private val RETIRED_OPENROUTER_IDS = setOf(
+        "meta-llama/llama-3.3-70b-instruct:free",
+        "deepseek/deepseek-r1-0528:free",
+        "mistralai/mistral-small-3.1-24b-instruct:free",
+    )
+
     fun resolve(p: Provider, id: String?): String {
         if (p == Provider.ORBI_TOOLS) return ORBI_TOOLS_ID
         val clean = id?.trim()?.substringAfter("models/").orEmpty()
         if (clean.isEmpty()) return default(p)
         if (p == Provider.GEMINI && (clean.startsWith("gemini-2.") || clean.startsWith("gemma-"))) {
             return default(Provider.GEMINI)
+        }
+        if (p == Provider.OPENROUTER && clean in RETIRED_OPENROUTER_IDS) {
+            return default(Provider.OPENROUTER)
         }
         if (p == Provider.CLAUDE && clean.contains("-4-")) return default(Provider.CLAUDE)
         return clean
@@ -293,7 +234,6 @@ object Models {
             return when (found.provider) {
                 Provider.ORBI_TOOLS -> "OrbiTools"
                 Provider.GEMINI -> found.label
-                Provider.GROQ -> "${found.label} · Groq"
                 Provider.OPENROUTER -> "${found.label} · OR"
                 Provider.CLAUDE -> "${found.label} · Claude"
             }

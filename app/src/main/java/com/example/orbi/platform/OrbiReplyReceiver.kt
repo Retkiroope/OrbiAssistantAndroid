@@ -54,11 +54,16 @@ class OrbiReplyReceiver : BroadcastReceiver() {
                         } else {
                             val keys = SecureKeys(context)
                             val brain = if (settings.provider == Provider.GEMINI) {
+                                val geminiKey = if (settings.freeOnly) {
+                                    keys.get(Provider.GEMINI, 1)
+                                } else {
+                                    keys.get(Provider.GEMINI, 2).ifBlank { keys.get(Provider.GEMINI, 1) }
+                                }
                                 GeminiBrain(
-                                    apiKey = keys.get(Provider.GEMINI, 1),
+                                    apiKey = geminiKey,
                                     model = settings.geminiModel,
                                     tools = actions,
-                                    secondaryApiKey = keys.get(Provider.GEMINI, 2),
+                                    secondaryApiKey = "",
                                 )
                             } else {
                                 ClaudeBrain(

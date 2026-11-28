@@ -165,7 +165,7 @@ fun OrbiApp(
                             showBack = !useRail,
                             onUpdateSettings = vm::updateSettings,
                             onSaveKey = vm::saveKey,
-                            onTestGeminiKey = { vm.testGeminiKeyAndFetchModels(1) },
+                            onTestGeminiKey = { vm.testGeminiKeyAndFetchModels() },
                             onOpenModelPicker = { showModelSheet = true },
                             onTestVoice = vm::testVoice,
                             onAddNote = vm::addManualNote,
@@ -190,7 +190,8 @@ fun OrbiApp(
         ModelPickerSheet(
             state = state,
             onSelectModel = vm::pickModel,
-            onFetchLiveModels = { vm.testGeminiKeyAndFetchModels(1) },
+            onToggleFreeOnly = vm::setFreeOnly,
+            onFetchLiveModels = vm::fetchLiveProviderModels,
             onOpenSettings = {
                 vm.refreshPlatformStatus()
                 destination = OrbiDestination.SETTINGS

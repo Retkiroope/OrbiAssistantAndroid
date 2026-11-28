@@ -128,8 +128,11 @@ fun SettingsScreen(
                     icon = Icons.Outlined.Key,
                 ) {
                     KeyInputRow(
-                        label = l.t("Gemini Key 1 · Primary Free", "Gemini-avain 1 · Ensisijainen ilmainen"),
-                        hint = l.t("aistudio.google.com → Get API key", "aistudio.google.com → Get API key"),
+                        label = l.t("Gemini Key 1 · Free Models", "Gemini-avain 1 · Ilmaiset mallit"),
+                        hint = l.t(
+                            "Used when \"Free models only\" is ON (aistudio.google.com).",
+                            "Käytössä kun \"Vain ilmaiset mallit\" on päällä (aistudio.google.com).",
+                        ),
                         configured = state.hasGeminiKey1,
                         maskedPreview = state.geminiKey1Preview,
                         lang = l,
@@ -138,8 +141,11 @@ fun SettingsScreen(
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     KeyInputRow(
-                        label = l.t("Gemini Key 2 · Automatic Backup", "Gemini-avain 2 · Automaattinen vara-avain"),
-                        hint = l.t("Use a 2nd Google Cloud project for double free quota.", "Käytä 2. Google Cloud -projektia tuplakiintiölle."),
+                        label = l.t("Gemini Key 2 · Paid / All Models", "Gemini-avain 2 · Maksulliset / Kaikki mallit"),
+                        hint = l.t(
+                            "Used when \"All models\" is selected (never touched in Free mode).",
+                            "Käytössä kun \"Kaikki mallit\" on valittuna (ei käytetä ilmaistilassa).",
+                        ),
                         configured = state.hasGeminiKey2,
                         maskedPreview = state.geminiKey2Preview,
                         lang = l,
@@ -148,18 +154,8 @@ fun SettingsScreen(
                     )
                     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
                     KeyInputRow(
-                        label = l.t("Groq API Key · Free Ultra-Fast (High Limits)", "Groq API -avain · Ilmainen & huippunopea"),
-                        hint = l.t("console.groq.com → API Keys (up to 14K req/day free!)", "console.groq.com → API Keys (jopa 14 000 pyyntöä/vrk!)"),
-                        configured = state.hasGroqKey,
-                        maskedPreview = state.groqKeyPreview,
-                        lang = l,
-                        testTagPrefix = "groq_key_1",
-                        onSave = { onSaveKey(Provider.GROQ, it, 1) },
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    KeyInputRow(
-                        label = l.t("OpenRouter Key · Free Multi-Model Router", "OpenRouter-avain · Ilmaiset mallit"),
-                        hint = l.t("openrouter.ai → Keys (Llama, DeepSeek R1, Mistral :free)", "openrouter.ai → Keys (Llama, DeepSeek R1, Mistral :free)"),
+                        label = l.t("OpenRouter Key · Free Auto Router", "OpenRouter-avain · Ilmaiset mallit"),
+                        hint = l.t("openrouter.ai → Keys (openrouter/free & live $0 models)", "openrouter.ai → Keys (openrouter/free & 0 € mallit)"),
                         configured = state.hasOpenRouterKey,
                         maskedPreview = state.openRouterKeyPreview,
                         lang = l,
@@ -257,10 +253,10 @@ fun SettingsScreen(
                     }
 
                     SettingsToggleRow(
-                        label = l.t("Free models only", "Vain ilmaiset mallit"),
+                        label = l.t("Free models only (Gemini Key 1)", "Vain ilmaiset mallit (Gemini-avain 1)"),
                         hint = l.t(
-                            "Hides paid models (Claude API, Gemini Pro/4 Neon/Carbon) and keeps OrbiTools, free Gemini, Groq & OpenRouter.",
-                            "Piilottaa maksulliset mallit ja pitää näkyvissä OrbiTools-, ilmaiset Gemini-, Groq- & OpenRouter-mallit.",
+                            "ON: uses Gemini Key 1 (Free) + OpenRouter Free + OrbiTools. OFF (All models): uses Gemini Key 2 (Paid) & shows all models.",
+                            "PÄÄLLÄ: käyttää Gemini-avainta 1 (ilmainen) + OpenRouter + OrbiTools. POIS (Kaikki): käyttää Gemini-avainta 2 (maksullinen).",
                         ),
                         checked = s.freeOnly,
                         testTag = "free_only_switch",

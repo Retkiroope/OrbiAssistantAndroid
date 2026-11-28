@@ -4,10 +4,10 @@ import org.json.JSONArray
 import org.json.JSONObject
 
 /**
- * OpenAI-compatible Chat Completions REST brain powering Groq (free ultra-fast tier)
- * and OpenRouter (free :free models). Supports PhoneTools function calling, smart
- * busy-wait retry countdown on 429/500/502/503, reasoning/thinking extraction, and
- * graceful tool-free retry if a specific free endpoint does not support tools.
+ * OpenAI-compatible Chat Completions REST brain powering OpenRouter (free :free models).
+ * Supports PhoneTools function calling, smart busy-wait retry countdown on 429/500/502/503,
+ * reasoning/thinking extraction, and graceful tool-free retry if a specific free endpoint
+ * does not support tools.
  */
 class OpenAiCompatBrain(
     override val provider: Provider,
@@ -22,11 +22,10 @@ class OpenAiCompatBrain(
     override fun respond(ask: Ask): Reply {
         val key = apiKey.trim().replace(Regex("\\s+"), "")
         if (key.isEmpty()) {
-            val url = if (provider == Provider.GROQ) "console.groq.com" else "openrouter.ai"
             throw BrainError(
                 ask.lang.t(
-                    "No ${provider.displayName} API key yet. Add your free key from $url in Settings.",
-                    "${provider.displayName} API -avainta ei ole vielä. Lisää ilmainen avain ($url) Asetuksissa.",
+                    "No ${provider.displayName} API key yet. Add your free key from openrouter.ai in Settings.",
+                    "${provider.displayName} API -avainta ei ole vielä. Lisää ilmainen avain (openrouter.ai) Asetuksissa.",
                 )
             )
         }
@@ -180,6 +179,14 @@ class OpenAiCompatBrain(
                     "${provider.displayName} API key was rejected ($code). Check it in Settings.",
                     "${provider.displayName} API -avain hylättiin ($code). Tarkista se Asetuksissa.",
                 )
+                402 -> lang.t(
+                    "${provider.displayName}: \"$model\" requires paid credits. Pick OpenRouter Auto Free or tap Refresh in Model Picker for currently free models.",
+                    "${provider.displayName}: \"$model\" vaatii maksullisia krediittejä. Valitse OpenRouter Auto Free tai hae ilmaiset mallit mallivalikosta.",
+                )
+                404 -> lang.t(
+                    "${provider.displayName} 404: \"$model\" is unavailable on your plan. Open Model Picker → ${provider.displayName} → Refresh to load live free models.",
+                    "${provider.displayName} 404: \"$model\" ei ole käytettävissä tililläsi. Avaa mallivalikko → ${provider.displayName} → Hae nähdäksesi toimivat mallit.",
+                )
                 429 -> lang.t(
                     "${provider.displayName} rate limit reached (429): $errMsg",
                     "${provider.displayName} -raja täynnä (429): $errMsg",
@@ -209,10 +216,94 @@ class OpenAiCompatBrain(
         val RETRY_WAITS_SEC = listOf(2, 5, 10)
         val RETRYABLE_CODES = setOf(429, 500, 502, 503)
 
-        fun defaultEndpoint(provider: Provider): String = when (provider) {
-            Provider.GROQ -> "https://api.groq.com/openai/v1/chat/completions"
-            Provider.OPENROUTER -> "https://openrouter.ai/api/v1/chat/completions"
-            else -> "https://api.groq.com/openai/v1/chat/completions"
+        fun defaultEndpoint(provider: Provider): String = "https://openrouter.ai/api/v1/chat/completions"
+
+        private const val OPENROUTER_MODELS_URL = "https://openrouter.ai/api/v1/models"
+        private val NON_CHAT_TOKENS = listOf(
+            "whisper", "tts", "orpheus", "playai", "guard", "embed", "moderation", "audio", "speech", "image",
+        )
+
+        fun fetchLiveFreeModels(
+            provider: Provider,
+            apiKey: String,
+            lang: Lang,
+        ): GeminiBrain.Companion.KeyTestResult {
+            val cleanKey = apiKey.trim().replace(Regex("\\s+"), "")
+            val headers = buildMap {
+                if (cleanKey.isNotEmpty()) put("Authorization", "Bearer $cleanKey")
+                put("Accept", "application/json")
+            }
+            return try {
+                val (code, body) = OkHttpPost.get(OPENROUTER_MODELS_URL, headers)
+                val json = runCatching { JSONObject(body) }.getOrNull()
+                if (code !in 200..299 || json == null) {
+                    val err = json?.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() } ?: "HTTP $code"
+                    return GeminiBrain.Companion.KeyTestResult(
+                        ok = false,
+                        message = "${provider.displayName} ($code): $err",
+                    )
+                }
+                val data = json.optJSONArray("data") ?: JSONArray()
+                val ids = buildList {
+                    for (i in 0 until data.length()) {
+                        val item = data.optJSONObject(i) ?: continue
+                        val id = item.optString("id").trim()
+                        if (id.isEmpty() || id == "openrouter/free") continue
+                        val low = id.lowercase()
+                        if (NON_CHAT_TOKENS.any { low.contains(it) }) continue
+
+                        val pricing = item.optJSONObject("pricing")
+                        val promptCost = pricing?.optString("prompt")?.trim()?.toDoubleOrNull()
+                        val completionCost = pricing?.optString("completion")?.trim()?.toDoubleOrNull()
+                        val strictlyZero = promptCost != null && completionCost != null &&
+                            promptCost == 0.0 && completionCost == 0.0
+                        if (id.endsWith(":free") && (pricing == null || strictlyZero)) {
+                            add(id)
+                        }
+                    }
+                }.distinct().sortedWith(
+                    compareBy<String> { id ->
+                        val l = id.lowercase()
+                        when {
+                            l.contains("gemma") -> 0
+                            l.contains("qwen") -> 1
+                            l.contains("nemotron") -> 2
+                            l.contains("llama") -> 3
+                            l.contains("deepseek") -> 4
+                            l.contains("mistral") -> 5
+                            else -> 6
+                        }
+                    }.thenBy { it }
+                ).take(24)
+
+                if (ids.isEmpty()) {
+                    GeminiBrain.Companion.KeyTestResult(
+                        ok = true,
+                        message = lang.t(
+                            "Connected to OpenRouter, but no extra free chat models were returned right now.",
+                            "Yhteys OpenRouteriin toimii, mutta ylimääräisiä ilmaisia chat-malleja ei löytynyt juuri nyt.",
+                        ),
+                        modelIds = emptyList(),
+                    )
+                } else {
+                    GeminiBrain.Companion.KeyTestResult(
+                        ok = true,
+                        message = lang.t(
+                            "Found ${ids.size} live $0 free OpenRouter models.",
+                            "Löydettiin ${ids.size} toimivaa 0 € OpenRouter-mallia.",
+                        ),
+                        modelIds = ids,
+                    )
+                }
+            } catch (e: Exception) {
+                GeminiBrain.Companion.KeyTestResult(
+                    ok = false,
+                    message = lang.t(
+                        "Network error loading OpenRouter models: ${e.message}",
+                        "Verkkovirhe ladattaessa OpenRouter-malleja: ${e.message}",
+                    ),
+                )
+            }
         }
 
         fun toolDefinitions(): JSONArray = JSONArray().apply {
