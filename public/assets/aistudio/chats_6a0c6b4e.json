@@ -1,0 +1,160 @@
+[
+ {
+  "id": "c1795902891452",
+  "started": "2026-11-28T23:54:51",
+  "title": "CREATE SNAKE GAME TO AHK FOLDER",
+  "msgs": [
+   {
+    "role": "user",
+    "text": "CREATE SNAKE GAME TO AHK FOLDER",
+    "model": "",
+    "ts": "23:54"
+   },
+   {
+    "role": "jarvis",
+    "text": "Created a PySide6 Snake game in `C:\\Users\\timih\\OneDrive\\Desktop\\AHK\\Snake\\` matching the shared dark + lime theme.\n\n### Files Created\n- [snake.pyw](file:///C:/Users/timih/OneDrive/Desktop/AHK/Snake/snake.pyw) — PySide6 window using [ui_theme.py](file:///C:/Users/timih/OneDrive/Desktop/AHK/shared/ui_theme.py) and [window_tools.py](file:///C:/Users/timih/OneDrive/Desktop/AHK/shared/window_tools.py), with Arrow/WASD controls, Space/P pause, R restart, a Solid/Wrap walls toggle, and `highscore.json` persistence.\n- [game_logic.py](file:///C:/Users/timih/OneDrive/Desktop/AHK/Snake/game_logic.py) — `SnakeGame` 20x20 grid logic, 2-step turn queue, food spawning, collision detection, and score-based speed scaling.\n- [Start Snake.bat](file:///C:/Users/timih/OneDrive/Desktop/AHK/Snake/Start%20Snake.bat) — Launcher (`pythonw snake.pyw`).\n- [README.md](file:///C:/Users/timih/OneDrive/Desktop/AHK/Snake/README.md) — Controls and file overview.\n- [test_snake.py](file:///C:/Users/timih/OneDrive/Desktop/AHK/Snake/tests/test_snake.py) — Unit tests for the game logic.\n\n### Checks & Logging\n- `python -m py_compile game_logic.py snake.pyw`: passed.\n- `python -m unittest discover -s tests -v`: 6/6 tests passed.\n- Offscreen Qt check (`QT_QPA_PLATFORM=offscreen` instantiating `SnakeWindow` and calling `repaint()`): passed (`OFFSCREEN_OK 20 20`).\n- **Not run live** in a visible window yet — double-click [Start Snake.bat](file:///C:/Users/timih/OneDrive/Desktop/AHK/Snake/Start%20Snake.bat) or run `python snake.pyw` to play.\n- Logged in [ORBI_LOG.md](file:///C:/Users/timih/OneDrive/Desktop/AHK/ORBI_LOG.md) and [HANDOFF.md](file:///C:/Users/timih/OneDrive/Desktop/AHK/HANDOFF.md).",
+    "model": "ag:gemini-4-hydrogen-medium",
+    "ts": "23:56"
+   }
+  ]
+ },
+ {
+  "id": "c1795903769710",
+  "started": "2026-11-29T00:09:29",
+  "title": "tell me a story",
+  "msgs": [
+   {
+    "role": "user",
+    "text": "tell me a story",
+    "model": "",
+    "ts": "00:09"
+   },
+   {
+    "role": "jarvis",
+    "text": "For twelve winters, Mara had kept the brass lens at Gull Point spinning, and for twelve winters the foghorn had groaned out into the dark every forty seconds without a single reply.\n\nThen came the Tuesday in November when the fog rolled in thick enough to press against the lantern glass. At midnight, the horn blew its long, low B-flat. Ten seconds later, from somewhere out past the outer shoals, another horn answered—higher, slightly out of tune, and unmistakably mechanical.\n\nMara checked the shipping schedule on her desk. No vessels were due until Thursday, and the channel was too shallow for anything larger than a fishing boat. She logged the sound, waited forty seconds, and pulled the manual cord twice instead of once.\n\nSilence stretched past ten seconds, then twenty. Just as she turned back to her logbook, two short blasts echoed off the wet stone of the tower.\n\nShe spent the rest of the night sending patterns—three short, one long, then four quick taps—and each time, the unseen horn repeated them back with a slight delay, as if someone were listening and learning. By dawn, the fog thinned to pale ribbons over flat gray water. There was no ship on the horizon, only the old rusted bell buoy half a mile out, bobbing steadily on the swell.\n\nOn the buoy's iron frame, freshly bolted above the waterline, sat a small solar-powered speaker box she had never seen before, blinking a tiny green light before going quiet in the morning sun.\n\nLater that week, when the supply boat arrived, the harbor master laughed and apologized—the coastal survey team had been testing an acoustic echo-repeater to map fog density in the channel and hadn't realized it was within earshot of the point. Mara nodded, signed the delivery manifest, and went back up the spiral stairs. Even knowing what it was, she still pulled the cord twice before bed that night, just to hear the buoy answer back.",
+    "model": "ag:gemini-4-hydrogen-medium",
+    "ts": "00:09"
+   },
+   {
+    "role": "user",
+    "text": "timer 15 minutes",
+    "model": "",
+    "ts": "00:11"
+   },
+   {
+    "role": "jarvis",
+    "text": "Timer set for 15 minutes.",
+    "model": "orbi:tools",
+    "ts": "00:11"
+   },
+   {
+    "role": "user",
+    "text": "volume down",
+    "model": "",
+    "ts": "00:11"
+   },
+   {
+    "role": "jarvis",
+    "text": "Volume is 50 percent.",
+    "model": "orbi:tools",
+    "ts": "00:11"
+   },
+   {
+    "role": "user",
+    "text": "volume up",
+    "model": "",
+    "ts": "00:11"
+   },
+   {
+    "role": "jarvis",
+    "text": "Volume is 60 percent.",
+    "model": "orbi:tools",
+    "ts": "00:11"
+   },
+   {
+    "role": "user",
+    "text": "timer 15 minutes",
+    "model": "",
+    "ts": "00:11"
+   },
+   {
+    "role": "jarvis",
+    "text": "Timer set for 15 minutes.",
+    "model": "orbi:tools",
+    "ts": "00:11"
+   },
+   {
+    "role": "user",
+    "text": "timer 5 minutes",
+    "model": "",
+    "ts": "00:11"
+   },
+   {
+    "role": "jarvis",
+    "text": "Timer set for 5 minutes.",
+    "model": "orbi:tools",
+    "ts": "00:11"
+   },
+   {
+    "role": "user",
+    "text": "play pause",
+    "model": "",
+    "ts": "00:11"
+   },
+   {
+    "role": "jarvis",
+    "text": "Media play/pause.",
+    "model": "orbi:tools",
+    "ts": "00:11"
+   },
+   {
+    "role": "user",
+    "text": "play pause",
+    "model": "",
+    "ts": "00:11"
+   },
+   {
+    "role": "jarvis",
+    "text": "Media play/pause.",
+    "model": "orbi:tools",
+    "ts": "00:11"
+   },
+   {
+    "role": "user",
+    "text": "mute",
+    "model": "",
+    "ts": "00:11"
+   },
+   {
+    "role": "jarvis",
+    "text": "Muted.",
+    "model": "orbi:tools",
+    "ts": "00:11"
+   },
+   {
+    "role": "user",
+    "text": "play pause",
+    "model": "",
+    "ts": "00:11"
+   },
+   {
+    "role": "jarvis",
+    "text": "Media play/pause.",
+    "model": "orbi:tools",
+    "ts": "00:11"
+   },
+   {
+    "role": "user",
+    "text": "mute",
+    "model": "",
+    "ts": "00:11"
+   },
+   {
+    "role": "jarvis",
+    "text": "Muted.",
+    "model": "orbi:tools",
+    "ts": "00:11"
+   }
+  ]
+ }
+]

@@ -1,0 +1,78 @@
+{
+ "note": "Mark items in Multitool -> Suggestions, then ask Claude to 'check the list'. status: open / do / maybe / drop / done (built, check it then press Completed)",
+ "items": [
+  {
+   "id": "cl-chat-search",
+   "type": "new",
+   "title": "Search box in Chats ▾ (find an old chat by a word)",
+   "why": "With up to 50 saved chats it gets slow to find one. Type a word (e.g. 'Toggler') and the list shows only chats that have it.",
+   "status": "open",
+   "added": "2026-11-24",
+   "note": "",
+   "by": "claude"
+  },
+  {
+   "id": "cl-speak-while-writing",
+   "type": "new",
+   "title": "Start speaking while Claude is still writing the answer",
+   "why": "Now Jarvis waits for the whole answer before it says anything. It could read the first sentence as soon as Claude Pro has written it, so long answers start talking several seconds sooner.",
+   "status": "done",
+   "added": "2026-11-24",
+   "note": "",
+   "by": "claude",
+   "result": "Jarvis now starts talking while Claude Pro is still writing. Short answers are read sentence by sentence as they come. Long answers now begin with the short summary line, so the summary is spoken right away while the rest is still being written. If the answer turns into a list or code, Jarvis waits and says the summary at the end. Try it: restart Jarvis, ask by voice something with a long answer. jarvis\u000boice_log.txt shows 'first sound after X s'.",
+   "done_on": "2026-11-24"
+  },
+  {
+   "id": "cl-voice-settings",
+   "type": "new",
+   "title": "Voice speed and voice choice in ⚙ Settings",
+   "why": "Speed (now +5%) and the voices (Ryan / Harri) can only be changed in config.json. A slider and a voice list with a 'Test' button in Settings would make it easy.",
+   "status": "done",
+   "added": "2026-11-24",
+   "note": "",
+   "by": "claude",
+   "result": "⚙ Settings > VOICE now has a Speed slider (-50% to +50%, was +5%), an English voice list (Ryan, Sonia, Guy, Christopher, Jenny, Aria) and a Finnish voice list (Harri, Noora, Selma). Each has a Test button that says a sample (works even when Voice is off). Saved right away. Restart Jarvis to see it.",
+   "done_on": "2026-11-24"
+  },
+  {
+   "id": "cl-copy-answer",
+   "type": "new",
+   "title": "Copy button on Jarvis's answers",
+   "why": "Answers with commands, paths or text you want to paste somewhere: one click copies the whole answer instead of selecting it by hand.",
+   "status": "done",
+   "added": "2026-11-24",
+   "note": "",
+   "by": "claude",
+   "result": "Every Jarvis answer has a small 'Copy' button next to the model name above it. Click = the whole answer goes to the clipboard ('Copied ✓' for a moment). Old chats get it too. Restart Jarvis to see it.",
+   "done_on": "2026-11-24"
+  },
+  {
+   "id": "user-1795518558",
+   "type": "new",
+   "source": "user",
+   "by": "user",
+   "title": "Check possibility to import images and files to Jarvis for prompts. If API doesnt work maybe Claude Pro mode works",
+   "why": "Your own idea.",
+   "status": "open",
+   "added": "2026-11-24",
+   "note": ""
+  }
+ ],
+ "done": [
+  {
+   "id": "visual-review-jarvis",
+   "date": "2026-11-24",
+   "result": "completed",
+   "title": "Visual polish: smaller orb, header, input row",
+   "note": "Orb is 180 px (was 230) and the status text a bit smaller, so the chat gets more room. Header: purple J badge + JARVIS title on the left; cost shown as a chip (still click for totals), talk key as a keycap, Pin and EN after it, clock at the far right. \"+\" is now \"New chat\", and New chat / Send are the same height as the typing box. Look now comes from AHK\\shared\\ui_theme.py (jarvis\\theme.py)."
+  },
+  {
+   "id": "cl-chat-history",
+   "date": "2026-11-24",
+   "result": "completed",
+   "title": "Keep old chats: a list of past conversations you can reopen",
+   "note": "New Chats ▾ button next to New chat. Every chat is saved on this PC (jarvis\\chats.json, newest 50). Pick one from the menu to see it again; the AI remembers it, so you can just keep typing. App notes aren't saved. Restart Jarvis to get it."
+  }
+ ]
+}

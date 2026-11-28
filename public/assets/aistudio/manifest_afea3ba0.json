@@ -1,0 +1,16 @@
+{
+  "timestamp": "20261128_102636",
+  "backed_up": [
+    "orbi_motion.py",
+    "ui_orb.py",
+    "ui_side_panel.py",
+    "ui_quick_bar.py",
+    "ui_chat_upgrade.py",
+    "ui_usage_upgrade.py",
+    "ui_settings_tabs.py",
+    "theme_modern_patch.py",
+    "remote_server_sse.py",
+    "fix_utf8_mojibake.py"
+  ],
+  "created_new": []
+}
