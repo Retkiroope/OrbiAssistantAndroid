@@ -3,14 +3,20 @@ package com.example.orbi.ui
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings as AndroidSettings
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.ColumnScope
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -19,53 +25,34 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.automirrored.filled.ArrowBack
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.Delete
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
-import androidx.compose.material.icons.outlined.AccessibilityNew
-import androidx.compose.material.icons.outlined.AutoAwesome
-import androidx.compose.material.icons.outlined.Key
-import androidx.compose.material.icons.outlined.Layers
-import androidx.compose.material.icons.outlined.Memory
-import androidx.compose.material.icons.outlined.RecordVoiceOver
-import androidx.compose.material.icons.outlined.Tune
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
-import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Slider
 import androidx.compose.material3.SliderDefaults
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
-import androidx.compose.ui.text.input.KeyboardType
-import androidx.compose.ui.text.input.PasswordVisualTransformation
-import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.example.orbi.OrbiEngine
 import com.example.orbi.OrbiUiState
@@ -100,7 +87,11 @@ fun SettingsScreen(
     val s = state.settings
     val l = state.lang
     val ext = OrbiThemeTokens.extended
-    val ctx = LocalContext.current
+    var activeTab by rememberSaveable { mutableStateOf(SettingsTab.GENERAL) }
+    val missingAnyCloudKey = !state.hasGeminiKey1 &&
+        !state.hasGeminiKey2 &&
+        !state.hasOpenRouterKey &&
+        !state.hasClaudeKey
 
     Column(
         modifier = Modifier
@@ -113,793 +104,258 @@ fun SettingsScreen(
             onBack = onBack,
         )
 
-        Box(modifier = Modifier.fillMaxSize(), contentAlignment = Alignment.TopCenter) {
+        Box(
+            modifier = Modifier.fillMaxSize(),
+            contentAlignment = Alignment.TopCenter,
+        ) {
             Column(
                 modifier = Modifier
                     .fillMaxSize()
-                    .widthIn(max = 700.dp)
-                    .verticalScroll(rememberScrollState())
-                    .padding(horizontal = 16.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(16.dp),
+                    .widthIn(max = 700.dp),
             ) {
-                // 1. Encrypted AI Keys
-                SettingsCard(
-                    title = l.t("AI Keys (Encrypted)", "AI-avaimet (salattu)"),
-                    icon = Icons.Outlined.Key,
-                ) {
-                    KeyInputRow(
-                        label = l.t("Gemini Key 1 · Free Models", "Gemini-avain 1 · Ilmaiset mallit"),
-                        hint = l.t(
-                            "Used when \"Free models only\" is ON (aistudio.google.com).",
-                            "Käytössä kun \"Vain ilmaiset mallit\" on päällä (aistudio.google.com).",
-                        ),
-                        configured = state.hasGeminiKey1,
-                        maskedPreview = state.geminiKey1Preview,
-                        lang = l,
-                        testTagPrefix = "gemini_key_1",
-                        onSave = { onSaveKey(Provider.GEMINI, it, 1) },
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    KeyInputRow(
-                        label = l.t("Gemini Key 2 · Paid / All Models", "Gemini-avain 2 · Maksulliset / Kaikki mallit"),
-                        hint = l.t(
-                            "Used when \"All models\" is selected (never touched in Free mode).",
-                            "Käytössä kun \"Kaikki mallit\" on valittuna (ei käytetä ilmaistilassa).",
-                        ),
-                        configured = state.hasGeminiKey2,
-                        maskedPreview = state.geminiKey2Preview,
-                        lang = l,
-                        testTagPrefix = "gemini_key_2",
-                        onSave = { onSaveKey(Provider.GEMINI, it, 2) },
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    KeyInputRow(
-                        label = l.t("OpenRouter Key · Free Auto Router", "OpenRouter-avain · Ilmaiset mallit"),
-                        hint = l.t("openrouter.ai → Keys (openrouter/free & live $0 models)", "openrouter.ai → Keys (openrouter/free & 0 € mallit)"),
-                        configured = state.hasOpenRouterKey,
-                        maskedPreview = state.openRouterKeyPreview,
-                        lang = l,
-                        testTagPrefix = "openrouter_key_1",
-                        onSave = { onSaveKey(Provider.OPENROUTER, it, 1) },
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    KeyInputRow(
-                        label = l.t("Claude API Key · Anthropic Credits", "Claude API -avain · Anthropic-krediitit"),
-                        hint = l.t("console.anthropic.com → API keys", "console.anthropic.com → API keys"),
-                        configured = state.hasClaudeKey,
-                        maskedPreview = state.claudeKeyPreview,
-                        lang = l,
-                        testTagPrefix = "claude_key_1",
-                        onSave = { onSaveKey(Provider.CLAUDE, it, 1) },
-                    )
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(10.dp),
-                    ) {
-                        OutlinedButton(
-                            onClick = onTestGeminiKey,
-                            enabled = !state.keyTestBusy && (state.hasGeminiKey1 || state.hasGeminiKey2),
-                            shape = RoundedCornerShape(12.dp),
-                            modifier = Modifier.testTag("test_gemini_key_button"),
-                        ) {
-                            Text(
-                                text = if (state.keyTestBusy) {
-                                    l.t("Testing…", "Testataan…")
-                                } else {
-                                    l.t("Test Gemini Key & Fetch Models", "Testaa Gemini-avain & hae mallit")
-                                },
-                                style = MaterialTheme.typography.labelLarge,
-                            )
-                        }
-                    }
-
-                    state.keyTestMessage?.let { msg ->
-                        Text(
-                            text = msg,
-                            style = MaterialTheme.typography.bodySmall,
-                            color = when (state.keyTestOk) {
-                                true -> MaterialTheme.colorScheme.primary
-                                false -> MaterialTheme.colorScheme.error
-                                null -> MaterialTheme.colorScheme.onSurfaceVariant
-                            },
-                        )
-                    }
-
-                    Text(
-                        text = l.t(
-                            "Stored exclusively on this phone using Android Keystore AES-256-GCM encryption (backup disabled).",
-                            "Tallennetaan vain tähän puhelimeen Android Keystore AES-256-GCM -salauksella (varmuuskopiointi estetty).",
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-
-                // 2. Models & Cost Guardrails
-                SettingsCard(
-                    title = l.t("Models & Cost Guard", "Mallit & kustannusraja"),
-                    icon = Icons.Outlined.Tune,
-                ) {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(14.dp))
-                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f))
-                            .clickable(onClick = onOpenModelPicker)
-                            .padding(horizontal = 14.dp, vertical = 12.dp)
-                            .testTag("settings_change_model_row"),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Column(modifier = Modifier.weight(1f)) {
-                            Text(
-                                text = l.t("Active model", "Aktiivinen malli"),
-                                style = MaterialTheme.typography.bodySmall,
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Text(
-                                text = Models.badgeLabel(s.model),
-                                style = MaterialTheme.typography.titleMedium,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        }
-                        Text(
-                            text = l.t("Change", "Vaihda"),
-                            style = MaterialTheme.typography.labelLarge,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
-
-                    SettingsToggleRow(
-                        label = l.t("Free models only (Gemini Key 1)", "Vain ilmaiset mallit (Gemini-avain 1)"),
-                        hint = l.t(
-                            "ON: uses Gemini Key 1 (Free) + OpenRouter Free + OrbiTools. OFF (All models): uses Gemini Key 2 (Paid) & shows all models.",
-                            "PÄÄLLÄ: käyttää Gemini-avainta 1 (ilmainen) + OpenRouter + OrbiTools. POIS (Kaikki): käyttää Gemini-avainta 2 (maksullinen).",
-                        ),
-                        checked = s.freeOnly,
-                        testTag = "free_only_switch",
-                        onCheckedChange = { freeOnly ->
-                            var updated = s.copy(freeOnly = freeOnly)
-                            if (freeOnly) {
-                                if (updated.provider == Provider.CLAUDE) {
-                                    updated = updated.copy(provider = Provider.GEMINI)
-                                }
-                                if (updated.provider == Provider.GEMINI) {
-                                    val isFree = Models.GEMINI.firstOrNull { it.id == updated.geminiModel }?.isFree == true
-                                    if (!isFree) {
-                                        updated = updated.copy(geminiModel = Models.default(Provider.GEMINI))
-                                    }
-                                }
-                            }
-                            onUpdateSettings(updated)
-                        },
-                    )
-                }
-
-                // 3. Language & Voice
-                SettingsCard(
-                    title = l.t("Language & Voice", "Kieli & puhe"),
-                    icon = Icons.Outlined.RecordVoiceOver,
-                ) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        for (langOption in Lang.entries) {
-                            val selected = s.lang == langOption
-                            Box(
-                                modifier = Modifier
-                                    .weight(1f)
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(
-                                        if (selected) MaterialTheme.colorScheme.primary
-                                        else MaterialTheme.colorScheme.surfaceVariant
-                                    )
-                                    .clickable { onUpdateSettings(s.copy(lang = langOption)) }
-                                    .padding(vertical = 11.dp)
-                                    .testTag("settings_lang_${langOption.code}"),
-                                contentAlignment = Alignment.Center,
-                            ) {
-                                Text(
-                                    text = if (langOption == Lang.FI) "Suomi (FI)" else "English (EN)",
-                                    style = MaterialTheme.typography.labelLarge,
-                                    color = if (selected) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.onSurface,
-                                )
-                            }
-                        }
-                    }
-
-                    SettingsToggleRow(
-                        label = l.t("Read answers aloud", "Lue vastaukset ääneen"),
-                        hint = null,
-                        checked = s.voiceOn,
-                        testTag = "voice_on_switch",
-                        onCheckedChange = { onUpdateSettings(s.copy(voiceOn = it)) },
-                    )
-                    SettingsToggleRow(
-                        label = l.t("Speak concise summary (VOICE:)", "Lue lyhyt tiivistelmä (VOICE:)"),
-                        hint = l.t(
-                            "On: speaks short 1–3 sentence summary while full markdown stays in chat. Off: reads the full reply aloud.",
-                            "Päällä: lukee lyhyen 1–3 lauseen tiivistelmän, koko vastaus chatissa. Pois: lukee koko vastauksen.",
-                        ),
-                        checked = s.voiceSummaryOnly,
-                        testTag = "voice_summary_only_switch",
-                        onCheckedChange = { onUpdateSettings(s.copy(voiceSummaryOnly = it)) },
-                    )
-                    SettingsToggleRow(
-                        label = l.t("Read typed replies too", "Lue myös kirjoitettujen viestien vastaukset"),
-                        hint = l.t("Off: only spoken questions are read aloud.", "Pois: vain puhuttujen viestien vastaukset luetaan."),
-                        checked = s.readTypedReplies,
-                        testTag = "read_typed_switch",
-                        onCheckedChange = { onUpdateSettings(s.copy(readTypedReplies = it)) },
-                    )
-                    SettingsToggleRow(
-                        label = l.t("Review & edit speech before sending", "Tarkista & muokkaa puhe ennen lähetystä"),
-                        hint = l.t(
-                            "Shows Tap-a-Word speech alternatives (blue) and auto-learned fixes (green) before sending.",
-                            "Näyttää napautettavat sanavaihtoehdot (sininen) ja opitut korjaukset (vihreä) ennen lähetystä.",
-                        ),
-                        checked = s.reviewSpeech,
-                        testTag = "review_speech_switch",
-                        onCheckedChange = { onUpdateSettings(s.copy(reviewSpeech = it)) },
-                    )
-                    if (s.reviewSpeech) {
-                        SettingsToggleRow(
-                            label = l.t("Hands-free \"Send / Cancel\" confirm", "Hands-free \"Lähetä / Peru\" -vahvistus"),
-                            hint = l.t(
-                                "After speech review appears, say \"Send\" or \"Cancel\" without touching the screen.",
-                                "Kun puhe tulee tarkistukseen, sano \"Lähetä\" tai \"Peru\" koskematta ruutuun.",
-                            ),
-                            checked = s.handsFreeConfirm,
-                            testTag = "hands_free_confirm_switch",
-                            onCheckedChange = { onUpdateSettings(s.copy(handsFreeConfirm = it)) },
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                    ) {
-                        Text(
-                            text = l.t("Speech speed", "Puhenopeus"),
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Row(
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            Text(
-                                text = "${"%.1f".format(s.speechRate)}×",
-                                style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                            OutlinedButton(
-                                onClick = onTestVoice,
-                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                                shape = RoundedCornerShape(10.dp),
-                                modifier = Modifier.testTag("test_voice_button"),
-                            ) {
-                                Text(l.t("Test", "Testaa"), style = MaterialTheme.typography.labelMedium)
-                            }
-                        }
-                    }
-
-                    Slider(
-                        value = s.speechRate,
-                        onValueChange = { raw ->
-                            val snapped = (raw * 10f).roundToInt() / 10f
-                            onUpdateSettings(s.copy(speechRate = snapped))
-                        },
-                        valueRange = 0.6f..1.8f,
-                        colors = SliderDefaults.colors(
-                            thumbColor = MaterialTheme.colorScheme.primary,
-                            activeTrackColor = MaterialTheme.colorScheme.primary,
-                        ),
-                    )
-                }
-
-                // 4. Custom Instant Commands Builder (click-click + editable sentence)
-                CustomCommandsCard(
-                    commands = state.customCommands,
+                // Pinned desktop-style segmented tab strip: General | Voice | AI & Phone | Keys
+                SettingsTabStrip(
+                    selected = activeTab,
                     lang = l,
-                    onSaveCommand = onSaveCustomCommand,
-                    onRemoveCommand = onRemoveCustomCommand,
-                    onRunCommand = onRunCustomCommand,
+                    showKeysDot = missingAnyCloudKey,
+                    onSelect = { activeTab = it },
+                    modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp),
                 )
 
-                // 5. Automatic Speech Learning Dictionary
-                SettingsCard(
-                    title = l.t("Speech Learning", "Puheen oppiminen"),
-                    icon = Icons.Outlined.AutoAwesome,
-                ) {
-                    Text(
-                        text = l.t(
-                            "Whenever you edit a spoken word in the popup or chat before sending, Orbi remembers the fix automatically. You can also add custom rules below.",
-                            "Kun korjaat puhutun sanan kelluvassa ikkunassa tai chatissa ennen lähetystä, Orbi muistaa korjauksen automaattisesti. Voit myös lisätä sääntöjä käsin.",
-                        ),
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-
-                    var heardInput by remember { mutableStateOf("") }
-                    var fixedInput by remember { mutableStateOf("") }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                AnimatedContent(
+                    targetState = activeTab,
+                    transitionSpec = {
+                        fadeIn(tween(150)) togetherWith fadeOut(tween(110))
+                    },
+                    label = "settings_tab_content",
+                    modifier = Modifier.weight(1f),
+                ) { tab ->
+                    Column(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(18.dp),
                     ) {
-                        OutlinedTextField(
-                            value = heardInput,
-                            onValueChange = { heardInput = it },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("speech_rule_heard_input"),
-                            singleLine = true,
-                            placeholder = { Text(l.t("Heard", "Kuultu"), style = MaterialTheme.typography.bodySmall) },
-                            shape = RoundedCornerShape(12.dp),
-                        )
-                        Text("→", color = MaterialTheme.colorScheme.primary)
-                        OutlinedTextField(
-                            value = fixedInput,
-                            onValueChange = { fixedInput = it },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("speech_rule_fixed_input"),
-                            singleLine = true,
-                            placeholder = { Text(l.t("Correct", "Oikein"), style = MaterialTheme.typography.bodySmall) },
-                            shape = RoundedCornerShape(12.dp),
-                        )
-                        IconButton(
-                            onClick = {
-                                if (onAddSpeechRule(heardInput, fixedInput)) {
-                                    heardInput = ""
-                                    fixedInput = ""
-                                }
-                            },
-                            enabled = heardInput.trim().length >= 2 && fixedInput.isNotBlank(),
-                            modifier = Modifier
-                                .size(48.dp)
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(MaterialTheme.colorScheme.primaryContainer)
-                                .testTag("add_speech_rule_button"),
-                        ) {
-                            Icon(
-                                imageVector = Icons.Filled.Add,
-                                contentDescription = l.t("Add speech rule", "Lisää puhesääntö"),
-                                tint = MaterialTheme.colorScheme.primary,
+                        when (tab) {
+                            SettingsTab.GENERAL -> GeneralSettingsTab(
+                                state = state,
+                                settings = s,
+                                lang = l,
+                                onUpdateSettings = onUpdateSettings,
+                                onAddNote = onAddNote,
+                                onRemoveNote = onRemoveNote,
+                                onSaveCustomCommand = onSaveCustomCommand,
+                                onRemoveCustomCommand = onRemoveCustomCommand,
+                                onRunCustomCommand = onRunCustomCommand,
+                            )
+
+                            SettingsTab.VOICE -> VoiceSettingsTab(
+                                state = state,
+                                settings = s,
+                                lang = l,
+                                onUpdateSettings = onUpdateSettings,
+                                onTestVoice = onTestVoice,
+                                onAddSpeechRule = onAddSpeechRule,
+                                onRemoveSpeechRule = onRemoveSpeechRule,
+                            )
+
+                            SettingsTab.AI_PHONE -> AiAndPhoneSettingsTab(
+                                state = state,
+                                settings = s,
+                                lang = l,
+                                engine = engine,
+                                onUpdateSettings = onUpdateSettings,
+                                onOpenModelPicker = onOpenModelPicker,
+                                onOpenKeysTab = { activeTab = SettingsTab.KEYS },
+                            )
+
+                            SettingsTab.KEYS -> ApiKeysSettingsTab(
+                                state = state,
+                                lang = l,
+                                onSaveKey = onSaveKey,
+                                onTestGeminiKey = onTestGeminiKey,
                             )
                         }
-                    }
 
-                    if (state.learnedCorrections.isEmpty()) {
                         Text(
-                            text = l.t(
-                                "No learned corrections yet. Edit any spoken text before sending to train Orbi.",
-                                "Ei vielä opittuja korjauksia. Muokkaa puhuttua tekstiä ennen lähetystä opettaaksesi Orbia.",
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            text = "Orbi v2.0",
+                            style = MaterialTheme.typography.labelSmall,
+                            color = ext.textTertiary,
+                            modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 16.dp),
                         )
-                    } else {
-                        state.learnedCorrections.entries.sortedBy { it.key }.forEach { (heard, replacement) ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
-                                    .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = "\"$heard\"  →  \"$replacement\"",
-                                    style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily),
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                IconButton(
-                                    onClick = { onRemoveSpeechRule(heard) },
-                                    modifier = Modifier.size(40.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Delete,
-                                        contentDescription = l.t("Delete rule", "Poista sääntö"),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
-                        }
                     }
                 }
+            }
+        }
+    }
+}
 
-                // 5. Accessibility & Floating Popup Controls
-                SettingsCard(
-                    title = l.t("Screen Control & Popup", "Näytön ohjaus & kelluva ikkuna"),
-                    icon = Icons.Outlined.AccessibilityNew,
-                ) {
-                    PermissionStatusRow(
-                        title = l.t("Accessibility Service", "Esteettömyyspalvelu"),
-                        subtitle = l.t(
-                            "Lets Orbi read screen text, tap buttons, scroll, and press Home/Back.",
-                            "Antaa Orbin lukea näyttöä, painaa painikkeita, vierittää ja painaa Koti/Takaisin.",
-                        ),
-                        enabled = state.accessibilityEnabled,
-                        enabledLabel = l.t("Enabled", "Käytössä"),
-                        disabledLabel = l.t("Disabled", "Pois"),
-                        actionLabel = l.t("Open", "Avaa"),
-                        testTag = "open_accessibility_settings_button",
-                        onAction = {
-                            runCatching {
-                                ctx.startActivity(
-                                    Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS)
-                                        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                )
-                            }
-                        },
-                    )
-                    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                    PermissionStatusRow(
-                        title = l.t("Floating Assist Popup", "Kelluva avustajaikkuna"),
-                        subtitle = l.t(
-                            "Displays the editable speech popup over other apps without leaving your screen.",
-                            "Näyttää muokattavan puheikkunan muiden sovellusten päällä avaamatta pääsovellusta.",
-                        ),
-                        enabled = state.overlayGranted,
-                        enabledLabel = l.t("Allowed", "Sallittu"),
-                        disabledLabel = l.t("Needed", "Vaaditaan"),
-                        actionLabel = if (state.overlayGranted) l.t("Test Popup", "Testaa") else l.t("Allow", "Salli"),
-                        testTag = "overlay_permission_or_test_button",
-                        onAction = {
-                            if (state.overlayGranted) {
-                                engine.setAssistMode(true)
-                                OrbiFloatingOverlay.show(ctx, engine)
-                            } else {
-                                runCatching {
-                                    ctx.startActivity(
-                                        Intent(
-                                            AndroidSettings.ACTION_MANAGE_OVERLAY_PERMISSION,
-                                            Uri.parse("package:${ctx.packageName}"),
-                                        ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
-                                    )
-                                }
-                            }
-                        },
-                    )
-                }
-
-                // 6. Saved Notes (Memory)
-                SettingsCard(
-                    title = l.t("Saved Notes (Memory)", "Tallennetut muistiinpanot"),
-                    icon = Icons.Outlined.Memory,
-                ) {
-                    var newNote by remember { mutableStateOf("") }
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        OutlinedTextField(
-                            value = newNote,
-                            onValueChange = { newNote = it },
-                            modifier = Modifier
-                                .weight(1f)
-                                .testTag("add_note_input"),
-                            singleLine = true,
-                            placeholder = {
-                                Text(
-                                    l.t("Add something for Orbi to remember…", "Lisää muistettava asia…"),
-                                    style = MaterialTheme.typography.bodySmall,
-                                )
-                            },
-                            shape = RoundedCornerShape(12.dp),
-                        )
-                        Button(
-                            onClick = {
-                                if (newNote.isNotBlank()) {
-                                    onAddNote(newNote.trim())
-                                    newNote = ""
-                                }
-                            },
-                            enabled = newNote.isNotBlank(),
-                            shape = RoundedCornerShape(12.dp),
-                            colors = ButtonDefaults.buttonColors(
-                                containerColor = MaterialTheme.colorScheme.primary,
-                                contentColor = MaterialTheme.colorScheme.onPrimary,
-                            ),
-                            modifier = Modifier.testTag("add_note_button"),
-                        ) {
-                            Text(l.t("Add", "Lisää"))
-                        }
-                    }
-
-                    if (state.notes.isEmpty()) {
-                        Text(
-                            text = l.t(
-                                "Nothing saved yet. Add one above or say \"remember that…\".",
-                                "Ei vielä muistiinpanoja. Lisää yllä tai sano \"muista että…\".",
-                            ),
-                            style = MaterialTheme.typography.bodySmall,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
-                    } else {
-                        state.notes.forEachIndexed { idx, note ->
-                            Row(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .clip(RoundedCornerShape(12.dp))
-                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
-                                    .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                            ) {
-                                Text(
-                                    text = note,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                    modifier = Modifier.weight(1f),
-                                )
-                                IconButton(
-                                    onClick = { onRemoveNote(idx) },
-                                    modifier = Modifier.size(40.dp),
-                                ) {
-                                    Icon(
-                                        imageVector = Icons.Filled.Delete,
-                                        contentDescription = l.t("Delete note", "Poista muistiinpano"),
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(18.dp),
-                                    )
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // 7. Startup
-                SettingsCard(
-                    title = l.t("Startup", "Käynnistys"),
-                    icon = Icons.Outlined.Layers,
-                ) {
-                    SettingsToggleRow(
-                        label = l.t("Reopen last chat on launch", "Avaa viimeisin keskustelu käynnistyessä"),
-                        hint = null,
-                        checked = s.reopenLastChat,
-                        testTag = "reopen_last_chat_switch",
-                        onCheckedChange = { onUpdateSettings(s.copy(reopenLastChat = it)) },
-                    )
-                }
-
+@Composable
+private fun GeneralSettingsTab(
+    state: OrbiUiState,
+    settings: Settings,
+    lang: Lang,
+    onUpdateSettings: (Settings) -> Unit,
+    onAddNote: (String) -> Unit,
+    onRemoveNote: (Int) -> Unit,
+    onSaveCustomCommand: (String, String, String?) -> Boolean,
+    onRemoveCustomCommand: (String) -> Unit,
+    onRunCustomCommand: (String) -> Unit,
+) {
+    DesktopSettingsSection(title = lang.t("General", "Yleiset")) {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                 Text(
-                    text = "Orbi for Android · v2.0",
-                    style = MaterialTheme.typography.labelSmall,
-                    color = ext.textTertiary,
-                    modifier = Modifier
-                        .align(Alignment.CenterHorizontally)
-                        .padding(vertical = 8.dp),
+                    text = lang.t("Language", "Kieli"),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = lang.t(
+                        "Used for menus, speech recognition, and voice replies.",
+                        "Käytetään valikoissa, puheentunnistuksessa ja äänivastauksissa.",
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-        }
-    }
-}
-
-@Composable
-internal fun ScreenHeader(
-    title: String,
-    showBack: Boolean,
-    onBack: () -> Unit,
-    trailing: @Composable () -> Unit = {},
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(horizontal = 8.dp, vertical = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-    ) {
-        if (showBack) {
-            IconButton(
-                onClick = onBack,
-                modifier = Modifier
-                    .size(48.dp)
-                    .testTag("screen_back_button"),
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Icon(
-                    imageVector = Icons.AutoMirrored.Filled.ArrowBack,
-                    contentDescription = "Back",
-                    tint = MaterialTheme.colorScheme.onBackground,
-                )
+                for (langOption in Lang.entries) {
+                    val selected = settings.lang == langOption
+                    val shape = RoundedCornerShape(12.dp)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f)
+                            .clip(shape)
+                            .background(
+                                if (selected) MaterialTheme.colorScheme.primary.copy(alpha = 0.14f)
+                                else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.7f)
+                            )
+                            .border(
+                                width = 1.dp,
+                                color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                shape = shape,
+                            )
+                            .clickable { onUpdateSettings(settings.copy(lang = langOption)) }
+                            .padding(vertical = 10.dp)
+                            .testTag("settings_lang_${langOption.code}"),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Text(
+                            text = if (langOption == Lang.FI) "Suomi (FI)" else "English (EN)",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = if (selected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
             }
-        } else {
-            Spacer(Modifier.width(12.dp))
         }
-        Text(
-            text = title,
-            style = MaterialTheme.typography.titleLarge,
-            color = MaterialTheme.colorScheme.onBackground,
-            modifier = Modifier.weight(1f),
-        )
-        trailing()
-    }
-    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-}
 
-@Composable
-private fun SettingsCard(
-    title: String,
-    icon: ImageVector,
-    content: @Composable ColumnScope.() -> Unit,
-) {
-    Column(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(20.dp))
-            .background(MaterialTheme.colorScheme.surface)
-            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(20.dp))
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
+        SettingsRowDivider()
+
+        SettingsToggleRow(
+            label = lang.t("Reopen last chat", "Avaa viimeisin keskustelu"),
+            hint = lang.t(
+                "Continue your previous conversation when opening Orbi.",
+                "Jatka edellistä keskustelua kun avaat Orbin.",
+            ),
+            checked = settings.reopenLastChat,
+            testTag = "reopen_last_chat_switch",
+            onCheckedChange = { onUpdateSettings(settings.copy(reopenLastChat = it)) },
+        )
+    }
+
+    CustomCommandsCard(
+        commands = state.customCommands,
+        lang = lang,
+        onSaveCommand = onSaveCustomCommand,
+        onRemoveCommand = onRemoveCustomCommand,
+        onRunCommand = onRunCustomCommand,
+    )
+
+    DesktopSettingsSection(title = lang.t("Memory & Notes", "Muisti & muistiinpanot")) {
+        var newNote by remember { mutableStateOf("") }
         Row(
+            modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            Icon(
-                imageVector = icon,
-                contentDescription = null,
-                tint = MaterialTheme.colorScheme.primary,
-                modifier = Modifier.size(18.dp),
-            )
-            Text(
-                text = title.uppercase(),
-                style = MaterialTheme.typography.titleSmall,
-                color = MaterialTheme.colorScheme.primary,
-            )
-        }
-        content()
-    }
-}
-
-@Composable
-private fun SettingsToggleRow(
-    label: String,
-    hint: String?,
-    checked: Boolean,
-    testTag: String,
-    onCheckedChange: (Boolean) -> Unit,
-) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-            Text(text = label, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurface)
-            if (!hint.isNullOrBlank()) {
-                Text(text = hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            }
-        }
-        Switch(
-            checked = checked,
-            onCheckedChange = onCheckedChange,
-            modifier = Modifier.testTag(testTag),
-            colors = SwitchDefaults.colors(
-                checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
-                checkedTrackColor = MaterialTheme.colorScheme.primary,
-            ),
-        )
-    }
-}
-
-@Composable
-private fun KeyInputRow(
-    label: String,
-    hint: String,
-    configured: Boolean,
-    maskedPreview: String?,
-    lang: Lang,
-    testTagPrefix: String,
-    onSave: (String) -> Unit,
-) {
-    var text by remember { mutableStateOf("") }
-    var visible by remember { mutableStateOf(false) }
-
-    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween,
-        ) {
-            Text(
-                text = label,
-                style = MaterialTheme.typography.titleMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-                modifier = Modifier.weight(1f),
-            )
-            Text(
-                text = if (configured) {
-                    maskedPreview ?: lang.t("SAVED ✓", "TALLENNETTU ✓")
-                } else {
-                    lang.t("NOT SET", "PUUTTUU")
-                },
-                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
-                color = if (configured) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                modifier = Modifier
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(
-                        if (configured) MaterialTheme.colorScheme.primaryContainer
-                        else MaterialTheme.colorScheme.surfaceVariant
-                    )
-                    .padding(horizontal = 8.dp, vertical = 4.dp),
-            )
-        }
-        Text(text = hint, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
             OutlinedTextField(
-                value = text,
-                onValueChange = { text = it },
+                value = newNote,
+                onValueChange = { newNote = it },
                 modifier = Modifier
                     .weight(1f)
-                    .testTag("${testTagPrefix}_input"),
+                    .testTag("add_note_input"),
                 singleLine = true,
                 placeholder = {
                     Text(
-                        text = if (configured) lang.t("Paste new key to replace", "Liitä uusi avain korvataksesi")
-                        else lang.t("Paste API key…", "Liitä API-avain…"),
+                        lang.t("Something for Orbi to remember…", "Jotain minkä Orbi muistaa…"),
                         style = MaterialTheme.typography.bodySmall,
                     )
                 },
-                visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
-                keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Password),
-                trailingIcon = {
-                    IconButton(onClick = { visible = !visible }) {
-                        Icon(
-                            imageVector = if (visible) Icons.Filled.VisibilityOff else Icons.Filled.Visibility,
-                            contentDescription = "Toggle key visibility",
-                            modifier = Modifier.size(18.dp),
-                        )
-                    }
-                },
                 shape = RoundedCornerShape(12.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                ),
             )
-
             Button(
                 onClick = {
-                    onSave(text.trim())
-                    text = ""
+                    if (newNote.isNotBlank()) {
+                        onAddNote(newNote.trim())
+                        newNote = ""
+                    }
                 },
-                enabled = text.isNotBlank(),
+                enabled = newNote.isNotBlank(),
                 shape = RoundedCornerShape(12.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
                 ),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
-                modifier = Modifier.testTag("${testTagPrefix}_save_button"),
+                modifier = Modifier.testTag("add_note_button"),
             ) {
-                Text(lang.t("Save", "Tallenna"))
+                Text(lang.t("Add", "Lisää"))
             }
+        }
 
-            if (configured) {
-                IconButton(
-                    onClick = { onSave("") },
-                    modifier = Modifier
-                        .size(44.dp)
-                        .testTag("${testTagPrefix}_remove_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Delete,
-                        contentDescription = lang.t("Remove key", "Poista avain"),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+        if (state.notes.isEmpty()) {
+            Text(
+                text = lang.t(
+                    "Nothing saved yet. Add a note above or say \"remember that…\".",
+                    "Ei vielä muistiinpanoja. Lisää yllä tai sano \"muista että…\".",
+                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        } else {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                state.notes.forEachIndexed { idx, note ->
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
+                            .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = note,
+                            style = MaterialTheme.typography.bodyMedium,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            modifier = Modifier.weight(1f),
+                        )
+                        IconButton(
+                            onClick = { onRemoveNote(idx) },
+                            modifier = Modifier.size(40.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Delete,
+                                contentDescription = lang.t("Delete note", "Poista muistiinpano"),
+                                tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -907,48 +363,541 @@ private fun KeyInputRow(
 }
 
 @Composable
-private fun PermissionStatusRow(
-    title: String,
-    subtitle: String,
-    enabled: Boolean,
-    enabledLabel: String,
-    disabledLabel: String,
-    actionLabel: String,
-    testTag: String,
-    onAction: () -> Unit,
+private fun VoiceSettingsTab(
+    state: OrbiUiState,
+    settings: Settings,
+    lang: Lang,
+    onUpdateSettings: (Settings) -> Unit,
+    onTestVoice: () -> Unit,
+    onAddSpeechRule: (String, String) -> Boolean,
+    onRemoveSpeechRule: (String) -> Unit,
 ) {
-    val ext = OrbiThemeTokens.extended
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp),
-    ) {
-        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
-            Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(text = title, style = MaterialTheme.typography.titleMedium, color = MaterialTheme.colorScheme.onSurface)
+    var wordFixesExpanded by rememberSaveable { mutableStateOf(false) }
+
+    DesktopSettingsSection(title = lang.t("Voice", "Puhe")) {
+        val pctDelta = ((settings.speechRate - 1f) * 100f).roundToInt()
+        val speedBadge = if (pctDelta >= 0) "+$pctDelta%" else "$pctDelta%"
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = lang.t("Speed", "Nopeus"),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = lang.t("How fast Orbi talks.", "Kuinka nopeasti Orbi puhuu."),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = speedBadge,
+                        style = MaterialTheme.typography.labelMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        softWrap = false,
+                    )
+                    DesktopPillActionButton(
+                        label = lang.t("Test", "Testaa"),
+                        onClick = onTestVoice,
+                        modifier = Modifier.testTag("test_voice_button"),
+                    )
+                }
+            }
+            Slider(
+                value = settings.speechRate,
+                onValueChange = { raw ->
+                    val snapped = (raw * 10f).roundToInt() / 10f
+                    onUpdateSettings(settings.copy(speechRate = snapped))
+                },
+                valueRange = 0.6f..1.8f,
+                colors = SliderDefaults.colors(
+                    thumbColor = MaterialTheme.colorScheme.onSurface,
+                    activeTrackColor = MaterialTheme.colorScheme.primary,
+                    inactiveTrackColor = MaterialTheme.colorScheme.surfaceVariant,
+                ),
+            )
+        }
+
+        SettingsRowDivider()
+
+        SettingsToggleRow(
+            label = lang.t("Read replies aloud", "Lue vastaukset ääneen"),
+            hint = lang.t(
+                "Speak Orbi's answers automatically.",
+                "Lue Orbin vastaukset ääneen automaattisesti.",
+            ),
+            checked = settings.voiceOn,
+            testTag = "voice_on_switch",
+            onCheckedChange = { onUpdateSettings(settings.copy(voiceOn = it)) },
+        )
+
+        SettingsToggleRow(
+            label = lang.t("Summarize spoken replies", "Tiivistä puhutut vastaukset"),
+            hint = lang.t(
+                "Reads a short summary aloud while keeping the full answer in chat.",
+                "Puhuu lyhyen tiivistelmän, koko vastaus säilyy chatissa.",
+            ),
+            checked = settings.voiceSummaryOnly,
+            testTag = "voice_summary_only_switch",
+            onCheckedChange = { onUpdateSettings(settings.copy(voiceSummaryOnly = it)) },
+        )
+
+        SettingsToggleRow(
+            label = lang.t("Read typed replies", "Lue myös kirjoitetut vastaukset"),
+            hint = lang.t(
+                "Also speak answers when you type instead of talking.",
+                "Lue vastaukset ääneen myös kirjoittamiisi viesteihin.",
+            ),
+            checked = settings.readTypedReplies,
+            testTag = "read_typed_switch",
+            onCheckedChange = { onUpdateSettings(settings.copy(readTypedReplies = it)) },
+        )
+
+        SettingsRowDivider()
+
+        SettingsToggleRow(
+            label = lang.t("Review speech before sending", "Tarkista puhe ennen lähetystä"),
+            hint = lang.t(
+                "On: edit spoken words first. Off: sends immediately when you stop talking.",
+                "Päällä: muokkaa sanoja ennen lähetystä. Pois: lähettää heti puheen jälkeen.",
+            ),
+            checked = settings.reviewSpeech,
+            testTag = "review_speech_switch",
+            onCheckedChange = { onUpdateSettings(settings.copy(reviewSpeech = it)) },
+        )
+
+        AnimatedVisibility(
+            visible = settings.reviewSpeech,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            SettingsToggleRow(
+                label = lang.t("Voice confirm (\"Send\" / \"Cancel\")", "Äänivahvistus (\"Lähetä\" / \"Peru\")"),
+                hint = lang.t(
+                    "Say \"Send\" or \"Cancel\" to confirm without touching the screen.",
+                    "Sano \"Lähetä\" tai \"Peru\" vahvistaaksesi koskematta ruutuun.",
+                ),
+                checked = settings.handsFreeConfirm,
+                testTag = "hands_free_confirm_switch",
+                onCheckedChange = { onUpdateSettings(settings.copy(handsFreeConfirm = it)) },
+            )
+        }
+
+        SettingsRowDivider()
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = lang.t("Word fixes", "Sanakorjaukset"),
+                        style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    if (state.learnedCorrections.isNotEmpty()) {
+                        Text(
+                            text = "${state.learnedCorrections.size}",
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                            color = MaterialTheme.colorScheme.primary,
+                            maxLines = 1,
+                            softWrap = false,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer)
+                                .padding(horizontal = 6.dp, vertical = 2.dp),
+                        )
+                    }
+                }
                 Text(
-                    text = if (enabled) enabledLabel else disabledLabel,
-                    style = MaterialTheme.typography.labelSmall,
-                    color = if (enabled) MaterialTheme.colorScheme.primary else ext.thinking,
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(6.dp))
-                        .background(if (enabled) MaterialTheme.colorScheme.primaryContainer else ext.thinkingContainer)
-                        .padding(horizontal = 6.dp, vertical = 2.dp),
+                    text = lang.t(
+                        "Words Orbi learned to fix in your speech.",
+                        "Sanat, jotka Orbi on oppinut korjaamaan puheestasi.",
+                    ),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-            Text(text = subtitle, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            DesktopPillActionButton(
+                label = if (wordFixesExpanded) lang.t("Close", "Sulje") else lang.t("Open", "Avaa"),
+                onClick = { wordFixesExpanded = !wordFixesExpanded },
+                modifier = Modifier.testTag("toggle_word_fixes_button"),
+            )
         }
-        Button(
-            onClick = onAction,
-            shape = RoundedCornerShape(12.dp),
-            colors = ButtonDefaults.buttonColors(
-                containerColor = if (enabled) MaterialTheme.colorScheme.surfaceVariant else MaterialTheme.colorScheme.primary,
-                contentColor = if (enabled) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onPrimary,
-            ),
-            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
-            modifier = Modifier.testTag(testTag),
+
+        AnimatedVisibility(
+            visible = wordFixesExpanded,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
         ) {
-            Text(actionLabel, style = MaterialTheme.typography.labelLarge)
+            Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Spacer(Modifier.height(2.dp))
+                var heardInput by remember { mutableStateOf("") }
+                var fixedInput by remember { mutableStateOf("") }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    OutlinedTextField(
+                        value = heardInput,
+                        onValueChange = { heardInput = it },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("speech_rule_heard_input"),
+                        singleLine = true,
+                        placeholder = { Text(lang.t("Heard", "Kuultu"), style = MaterialTheme.typography.bodySmall) },
+                        shape = RoundedCornerShape(12.dp),
+                    )
+                    Text("→", color = MaterialTheme.colorScheme.primary)
+                    OutlinedTextField(
+                        value = fixedInput,
+                        onValueChange = { fixedInput = it },
+                        modifier = Modifier
+                            .weight(1f)
+                            .testTag("speech_rule_fixed_input"),
+                        singleLine = true,
+                        placeholder = { Text(lang.t("Correct", "Oikein"), style = MaterialTheme.typography.bodySmall) },
+                        shape = RoundedCornerShape(12.dp),
+                    )
+                    IconButton(
+                        onClick = {
+                            if (onAddSpeechRule(heardInput, fixedInput)) {
+                                heardInput = ""
+                                fixedInput = ""
+                            }
+                        },
+                        enabled = heardInput.trim().length >= 2 && fixedInput.isNotBlank(),
+                        modifier = Modifier
+                            .size(48.dp)
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer)
+                            .testTag("add_speech_rule_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Add,
+                            contentDescription = lang.t("Add speech rule", "Lisää puhesääntö"),
+                            tint = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
+
+                if (state.learnedCorrections.isEmpty()) {
+                    Text(
+                        text = lang.t(
+                            "No learned fixes yet. Edit any spoken word before sending to teach Orbi.",
+                            "Ei vielä opittuja korjauksia. Muokkaa puhuttua sanaa ennen lähetystä opettaaksesi Orbia.",
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                } else {
+                    state.learnedCorrections.entries.sortedBy { it.key }.forEach { (heard, replacement) ->
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
+                                .padding(start = 12.dp, end = 4.dp, top = 4.dp, bottom = 4.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Text(
+                                text = "\"$heard\"  →  \"$replacement\"",
+                                style = MaterialTheme.typography.bodyMedium.copy(fontFamily = JetBrainsMonoFontFamily),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                modifier = Modifier.weight(1f),
+                            )
+                            IconButton(
+                                onClick = { onRemoveSpeechRule(heard) },
+                                modifier = Modifier.size(40.dp),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.Delete,
+                                    contentDescription = lang.t("Delete rule", "Poista sääntö"),
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(18.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
         }
+    }
+}
+
+@Composable
+private fun AiAndPhoneSettingsTab(
+    state: OrbiUiState,
+    settings: Settings,
+    lang: Lang,
+    engine: OrbiEngine,
+    onUpdateSettings: (Settings) -> Unit,
+    onOpenModelPicker: () -> Unit,
+    onOpenKeysTab: () -> Unit,
+) {
+    val ctx = LocalContext.current
+
+    DesktopSettingsSection(title = lang.t("AI & Models", "AI & mallit")) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = lang.t("Active model", "Aktiivinen malli"),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = Models.badgeLabel(settings.model),
+                    style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            DesktopPillActionButton(
+                label = lang.t("Change", "Vaihda"),
+                onClick = onOpenModelPicker,
+                modifier = Modifier.testTag("settings_change_model_row"),
+            )
+        }
+
+        SettingsRowDivider()
+
+        SettingsToggleRow(
+            label = lang.t("Free models only", "Vain ilmaiset mallit"),
+            hint = lang.t(
+                "Only use free models and hide paid ones.",
+                "Käytä vain ilmaisia malleja ja piilota maksulliset.",
+            ),
+            checked = settings.freeOnly,
+            testTag = "free_only_switch",
+            onCheckedChange = { freeOnly ->
+                var updated = settings.copy(freeOnly = freeOnly)
+                if (freeOnly) {
+                    if (updated.provider == Provider.CLAUDE) {
+                        updated = updated.copy(provider = Provider.GEMINI)
+                    }
+                    if (updated.provider == Provider.GEMINI) {
+                        val isFree = Models.GEMINI.firstOrNull { it.id == updated.geminiModel }?.isFree == true
+                        if (!isFree) {
+                            updated = updated.copy(geminiModel = Models.default(Provider.GEMINI))
+                        }
+                    }
+                }
+                onUpdateSettings(updated)
+            },
+        )
+
+        SettingsRowDivider()
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = lang.t("API keys", "API-avaimet"),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                val keySummary = buildList {
+                    if (state.hasGeminiKey1) add("Gemini K1")
+                    if (state.hasGeminiKey2) add("Gemini K2")
+                    if (state.hasOpenRouterKey) add("OpenRouter")
+                    if (state.hasClaudeKey) add("Claude")
+                }.joinToString(" · ").ifEmpty {
+                    lang.t("No keys saved yet", "Ei tallennettuja avaimia")
+                }
+                Text(
+                    text = keySummary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            DesktopPillActionButton(
+                label = lang.t("Manage", "Hallitse"),
+                onClick = onOpenKeysTab,
+                modifier = Modifier.testTag("manage_api_keys_shortcut"),
+            )
+        }
+    }
+
+    DesktopSettingsSection(title = lang.t("Phone Control & Popup", "Puhelimen ohjaus & ikkuna")) {
+        PermissionStatusRow(
+            title = lang.t("Accessibility Service", "Esteettömyyspalvelu"),
+            subtitle = lang.t(
+                "Lets Orbi read the screen, tap buttons, and scroll.",
+                "Antaa Orbin lukea näyttöä, painaa painikkeita ja vierittää.",
+            ),
+            enabled = state.accessibilityEnabled,
+            enabledLabel = lang.t("Enabled", "Käytössä"),
+            disabledLabel = lang.t("Disabled", "Pois"),
+            actionLabel = lang.t("Open", "Avaa"),
+            testTag = "open_accessibility_settings_button",
+            onAction = {
+                runCatching {
+                    ctx.startActivity(
+                        Intent(AndroidSettings.ACTION_ACCESSIBILITY_SETTINGS)
+                            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                    )
+                }
+            },
+        )
+
+        SettingsRowDivider()
+
+        PermissionStatusRow(
+            title = lang.t("Floating Assist Popup", "Kelluva avustajaikkuna"),
+            subtitle = lang.t(
+                "Shows Orbi's quick voice bar over other apps.",
+                "Näyttää Orbin nopean puheikkunan muiden sovellusten päällä.",
+            ),
+            enabled = state.overlayGranted,
+            enabledLabel = lang.t("Allowed", "Sallittu"),
+            disabledLabel = lang.t("Needed", "Vaaditaan"),
+            actionLabel = if (state.overlayGranted) lang.t("Test", "Testaa") else lang.t("Allow", "Salli"),
+            testTag = "overlay_permission_or_test_button",
+            onAction = {
+                if (state.overlayGranted) {
+                    engine.setAssistMode(true)
+                    OrbiFloatingOverlay.show(ctx, engine)
+                } else {
+                    runCatching {
+                        ctx.startActivity(
+                            Intent(
+                                AndroidSettings.ACTION_MANAGE_OVERLAY_PERMISSION,
+                                Uri.parse("package:${ctx.packageName}"),
+                            ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                        )
+                    }
+                }
+            },
+        )
+    }
+}
+
+@Composable
+private fun ApiKeysSettingsTab(
+    state: OrbiUiState,
+    lang: Lang,
+    onSaveKey: (Provider, String, Int) -> Unit,
+    onTestGeminiKey: () -> Unit,
+) {
+    DesktopSettingsSection(title = lang.t("API Keys (Encrypted)", "API-avaimet (salattu)")) {
+        KeyInputRow(
+            label = lang.t("Gemini Key 1 (Free)", "Gemini-avain 1 (Ilmainen)"),
+            hint = lang.t(
+                "Used in Free models mode (aistudio.google.com).",
+                "Käytössä ilmaismallitilassa (aistudio.google.com).",
+            ),
+            configured = state.hasGeminiKey1,
+            maskedPreview = state.geminiKey1Preview,
+            lang = lang,
+            testTagPrefix = "gemini_key_1",
+            onSave = { onSaveKey(Provider.GEMINI, it, 1) },
+        )
+
+        SettingsRowDivider()
+
+        KeyInputRow(
+            label = lang.t("Gemini Key 2 (Paid)", "Gemini-avain 2 (Maksullinen)"),
+            hint = lang.t(
+                "Used in All models mode. Never used in Free mode.",
+                "Käytössä kaikki mallit -tilassa. Ei käytetä ilmaistilassa.",
+            ),
+            configured = state.hasGeminiKey2,
+            maskedPreview = state.geminiKey2Preview,
+            lang = lang,
+            testTagPrefix = "gemini_key_2",
+            onSave = { onSaveKey(Provider.GEMINI, it, 2) },
+        )
+
+        SettingsRowDivider()
+
+        KeyInputRow(
+            label = lang.t("OpenRouter Key", "OpenRouter-avain"),
+            hint = lang.t(
+                "Free models via openrouter.ai.",
+                "Ilmaiset mallit osoitteesta openrouter.ai.",
+            ),
+            configured = state.hasOpenRouterKey,
+            maskedPreview = state.openRouterKeyPreview,
+            lang = lang,
+            testTagPrefix = "openrouter_key_1",
+            onSave = { onSaveKey(Provider.OPENROUTER, it, 1) },
+        )
+
+        SettingsRowDivider()
+
+        KeyInputRow(
+            label = lang.t("Claude Key", "Claude-avain"),
+            hint = lang.t(
+                "Paid Anthropic models (console.anthropic.com).",
+                "Maksulliset Anthropic-mallit (console.anthropic.com).",
+            ),
+            configured = state.hasClaudeKey,
+            maskedPreview = state.claudeKeyPreview,
+            lang = lang,
+            testTagPrefix = "claude_key_1",
+            onSave = { onSaveKey(Provider.CLAUDE, it, 1) },
+        )
+
+        SettingsRowDivider()
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            DesktopPillActionButton(
+                label = if (state.keyTestBusy) {
+                    lang.t("Testing…", "Testataan…")
+                } else {
+                    lang.t("Test Gemini Key", "Testaa Gemini-avain")
+                },
+                onClick = onTestGeminiKey,
+                enabled = !state.keyTestBusy && (state.hasGeminiKey1 || state.hasGeminiKey2),
+                modifier = Modifier.testTag("test_gemini_key_button"),
+            )
+        }
+
+        state.keyTestMessage?.let { msg ->
+            Text(
+                text = msg,
+                style = MaterialTheme.typography.bodySmall,
+                color = when (state.keyTestOk) {
+                    true -> MaterialTheme.colorScheme.primary
+                    false -> MaterialTheme.colorScheme.error
+                    null -> MaterialTheme.colorScheme.onSurfaceVariant
+                },
+            )
+        }
+
+        Text(
+            text = lang.t(
+                "Encrypted on this phone only (Android Keystore). Never backed up.",
+                "Salattu vain tähän puhelimeen (Android Keystore). Ei varmuuskopioida.",
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
     }
 }
