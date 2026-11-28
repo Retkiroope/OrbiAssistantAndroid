@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="app_name">Orbi</string>
+    <string name="accessibility_service_description">Allows Orbi to read active screen text, tap visible buttons, scroll, and trigger Home, Back, Recents, or Screenshot actions when you command it.</string>
+    <string name="qs_tile_label">Ask Orbi</string>
+</resources>

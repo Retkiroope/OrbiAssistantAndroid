@@ -1,0 +1,48 @@
+package com.example.orbi
+
+import android.app.Application
+import androidx.lifecycle.AndroidViewModel
+import com.example.orbi.core.Chat
+import com.example.orbi.core.Provider
+import com.example.orbi.data.Settings
+import kotlinx.coroutines.flow.StateFlow
+
+class OrbiViewModel(app: Application) : AndroidViewModel(app) {
+    val engine: OrbiEngine = (app as OrbiApplication).engine
+    val uiState: StateFlow<OrbiUiState> = engine.uiState
+
+    fun setAppInForeground(foreground: Boolean) = engine.setAppInForeground(foreground)
+    fun refreshPlatformStatus() = engine.refreshPlatformStatus()
+    fun updateSettings(settings: Settings) = engine.updateSettings(settings)
+    fun saveKey(provider: Provider, value: String, index: Int = 1) = engine.saveKey(provider, value, index)
+    fun testGeminiKeyAndFetchModels(index: Int = 1) = engine.testGeminiKeyAndFetchModels(index)
+    fun pickModel(provider: Provider, modelId: String) = engine.pickModel(provider, modelId)
+    fun toggleLang() = engine.toggleLang()
+    fun toggleVoice() = engine.toggleVoice()
+    fun testVoice() = engine.testVoice()
+    fun speakTurn(text: String) = engine.speakTurn(text)
+    fun addManualNote(fact: String) = engine.addManualNote(fact)
+    fun removeNote(index: Int) = engine.removeNote(index)
+    fun addSpeechRule(heard: String, replacement: String): Boolean = engine.addSpeechRule(heard, replacement)
+    fun removeSpeechRule(heard: String) = engine.removeSpeechRule(heard)
+    fun saveCustomCommand(trigger: String, sentence: String, existingId: String? = null): Boolean =
+        engine.saveCustomCommand(trigger, sentence, existingId)
+    fun removeCustomCommand(id: String) = engine.removeCustomCommand(id)
+    fun clearLearnedBanner() = engine.clearLearnedBanner()
+    fun updateDraft(text: String) = engine.updateDraft(text)
+    fun replaceDraftWord(index: Int, replacement: String) = engine.replaceDraftWord(index, replacement)
+    fun undoAutoFixedWord(index: Int) = engine.undoAutoFixedWord(index)
+    fun cancelDraft() = engine.cancelDraft()
+    fun stopConfirmListening() = engine.stopConfirmListening()
+    fun cancelTimer(id: String) = engine.cancelTimer(id)
+    fun removeQueuedPrompt(id: String) = engine.removeQueuedPrompt(id)
+    fun newChat() = engine.newChat()
+    fun refreshChats() = engine.refreshChats()
+    fun openChat(chat: Chat) = engine.openChat(chat)
+    fun deleteChat(chat: Chat) = engine.deleteChat(chat)
+    fun sendDraft() = engine.sendDraft()
+    fun send(raw: String, spoken: Boolean = false) = engine.send(raw, spoken)
+    fun stop() = engine.stop()
+    fun talkStart() = engine.talkStart()
+    fun talkEnd() = engine.talkEnd()
+}

@@ -1,0 +1,343 @@
+package com.example.orbi.core
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * Gemini & Gemma REST API brain with primary + secondary key rotation, smart busy-wait retry
+ * countdown on transient 429/500/503 responses (strictly keeping the user's chosen model without
+ * silent fallback), reasoning/thought extraction, Gemma compatibility, and phone tool calling.
+ */
+class GeminiBrain(
+    private val apiKey: String,
+    override val model: String,
+    private val tools: ToolRunner,
+    private val secondaryApiKey: String = "",
+    private val http: HttpPost = OkHttpPost,
+    private val sleep: (Long) -> Unit = { Thread.sleep(it) },
+) : Brain {
+    override val provider: Provider = Provider.GEMINI
+
+    override fun respond(ask: Ask): Reply {
+        val activeKeys = listOf(apiKey, secondaryApiKey)
+            .map { it.trim().replace(Regex("\\s+"), "") }
+            .filter { it.isNotBlank() }
+        if (activeKeys.isEmpty()) {
+            throw BrainError(
+                ask.lang.t(
+                    "No Gemini API key yet. Add your free key from aistudio.google.com in Settings.",
+                    "Gemini API -avainta ei ole vielä. Lisää ilmainen avain (aistudio.google.com) Asetuksissa.",
+                )
+            )
+        }
+
+        val system = SystemPrompt.build(
+            modelId = model,
+            maker = provider.maker,
+            lang = ask.lang,
+            notes = ask.notes,
+            accessibilityEnabled = ask.accessibilityEnabled,
+            summaryVoice = ask.summaryVoice,
+        )
+
+        val isGemma = model.lowercase().startsWith("gemma-")
+        val contents = JSONArray()
+        for (t in ask.history) {
+            if (t.role == "note" || t.text.isBlank()) continue
+            contents.put(textContent(if (t.role == "assistant") "model" else "user", t.text))
+        }
+        val finalUserText = if (isGemma) {
+            "Instructions:\n$system\n\nUser message:\n${SystemPrompt.tag(ask.text, ask.spoken)}"
+        } else {
+            SystemPrompt.tag(ask.text, ask.spoken)
+        }
+        contents.put(textContent("user", finalUserText))
+
+        var usedModel = model
+        val collectedThoughts = mutableListOf<String>()
+
+        repeat(Brain.MAX_ROUNDS) {
+            val data = post(system, contents, model, activeKeys, ask)
+
+            data.optString("modelVersion").takeIf { it.isNotBlank() }?.let { usedModel = it }
+
+            val candidates = data.optJSONArray("candidates")
+            if (candidates == null || candidates.length() == 0) {
+                val why = data.optJSONObject("promptFeedback")?.optString("blockReason")?.takeIf { it.isNotBlank() }
+                throw BrainError(
+                    ask.lang.t(
+                        "Gemini returned no answer (${why ?: "empty response"}).",
+                        "Gemini ei palauttanut vastausta (${why ?: "tyhjä vastaus"}).",
+                    )
+                )
+            }
+
+            val cand = candidates.getJSONObject(0)
+            val content = cand.optJSONObject("content") ?: JSONObject().apply {
+                put("role", "model")
+                put("parts", JSONArray())
+            }
+            if (!content.has("role")) content.put("role", "model")
+            contents.put(content)
+
+            val parts = content.optJSONArray("parts") ?: JSONArray()
+            val functionCalls = mutableListOf<JSONObject>()
+            for (i in 0 until parts.length()) {
+                val p = parts.optJSONObject(i) ?: continue
+                if (p.optBoolean("thought", false)) {
+                    val t = p.optString("text").trim()
+                    if (t.isNotEmpty()) collectedThoughts.add(t)
+                    continue
+                }
+                p.optJSONObject("functionCall")?.let { functionCalls.add(it) }
+            }
+
+            if (functionCalls.isEmpty()) {
+                val texts = buildList {
+                    for (i in 0 until parts.length()) {
+                        val p = parts.optJSONObject(i) ?: continue
+                        if (p.optBoolean("thought", false)) continue
+                        val txt = p.optString("text").trim()
+                        if (txt.isNotEmpty()) add(txt)
+                    }
+                }
+                return Reply(
+                    text = texts.joinToString("\n"),
+                    model = usedModel,
+                    thinking = collectedThoughts.joinToString("\n\n").ifBlank { null },
+                )
+            }
+
+            val resultParts = JSONArray()
+            for (call in functionCalls) {
+                val name = call.optString("name")
+                val args = call.optJSONObject("args") ?: JSONObject()
+                ask.onStep(PhoneTools.step(name, ask.lang))
+                val result = runCatching { tools.run(name, args) }.getOrElse { "Error: ${it.message}" }
+                resultParts.put(
+                    JSONObject().apply {
+                        put(
+                            "functionResponse",
+                            JSONObject().apply {
+                                put("name", name)
+                                put("response", JSONObject().apply { put("result", result) })
+                            }
+                        )
+                    }
+                )
+            }
+            contents.put(JSONObject().apply {
+                put("role", "user")
+                put("parts", resultParts)
+            })
+        }
+
+        throw BrainError(
+            ask.lang.t("Stopped after too many tool steps.", "Pysähtyi: liian monta työvaihetta.")
+        )
+    }
+
+    private fun post(
+        system: String,
+        contents: JSONArray,
+        targetModel: String,
+        keys: List<String>,
+        ask: Ask,
+    ): JSONObject {
+        val lang = ask.lang
+        var lastErr = ""
+        val isGemma = targetModel.lowercase().startsWith("gemma-")
+        val body = JSONObject().apply {
+            if (!isGemma) {
+                put(
+                    "systemInstruction",
+                    JSONObject().apply {
+                        put("parts", JSONArray().put(JSONObject().put("text", system)))
+                    }
+                )
+                put("tools", declarations())
+            }
+            put("contents", contents)
+        }.toString()
+
+        // Try each configured key with smart busy-wait retry countdown on 429/500/503
+        for ((keyIndex, k) in keys.withIndex()) {
+            var code = 0
+            var text = ""
+            val maxRetries = RETRY_WAITS_SEC.size
+
+            for (attempt in 0..maxRetries) {
+                val response = try {
+                    http.post(
+                        API.format(targetModel),
+                        mapOf("Content-Type" to "application/json", "x-goog-api-key" to k),
+                        body,
+                    )
+                } catch (e: Exception) {
+                    throw BrainError(
+                        lang.t(
+                            "Network error contacting Google API: ${e.message}",
+                            "Verkkovirhe Google API -yhteydessä: ${e.message}",
+                        )
+                    )
+                }
+                code = response.first
+                text = response.second
+
+                val json = runCatching { JSONObject(text) }.getOrNull()
+                if (code in 200..299 && json != null) return json
+
+                val errMsg = json?.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() } ?: "HTTP $code"
+                lastErr = formatError(code, targetModel, errMsg, lang)
+
+                // Immediately rotate to backup key on 429 if available before waiting
+                if (code == 429 && keyIndex < keys.lastIndex) {
+                    ask.onStep(
+                        lang.t(
+                            "Key 1 quota busy (429) — switching to Key 2…",
+                            "Avain 1 ruuhkainen (429) — vaihdetaan avaimeen 2…",
+                        )
+                    )
+                    break
+                }
+
+                // Smart busy-wait retry on 429 / 500 / 503 with live countdown
+                if (code in RETRYABLE_CODES && attempt < maxRetries) {
+                    val hintedSec = parseRetryDelaySeconds(text)
+                    val waitSec = (hintedSec ?: RETRY_WAITS_SEC[attempt]).coerceIn(1, 20)
+                    for (remaining in waitSec downTo 1) {
+                        ask.onStep(
+                            lang.t(
+                                "Busy ($code) — retrying in ${remaining}s (${attempt + 1}/$maxRetries)…",
+                                "Ruuhkaa ($code) — yritetään uudelleen ${remaining} s (${attempt + 1}/$maxRetries)…",
+                            )
+                        )
+                        sleep(1000L)
+                    }
+                    continue
+                }
+                break
+            }
+            if (code == 400 || code == 404) break
+        }
+        throw BrainError(lastErr)
+    }
+
+    private fun parseRetryDelaySeconds(body: String): Int? {
+        val m = Regex("\"retryDelay\"\\s*:\\s*\"(\\d+)(?:\\.\\d+)?s\"").find(body)
+            ?: Regex("retry in\\s+(\\d+)(?:\\.\\d+)?\\s*s", RegexOption.IGNORE_CASE).find(body)
+        return m?.groupValues?.get(1)?.toIntOrNull()
+    }
+
+    private fun formatError(code: Int, targetModel: String, errMsg: String, lang: Lang): String = when {
+        code in BUSY_CODES -> lang.t(
+            "Google servers are busy right now ($code). Try again shortly or pick another model.",
+            "Googlen palvelimet ovat ruuhkaisia ($code). Yritä hetken päästä tai vaihda mallia.",
+        )
+        code == 429 -> lang.t(
+            "Quota reached (429) for $targetModel ($errMsg).",
+            "Kiintiö täynnä (429) mallille $targetModel ($errMsg).",
+        )
+        code == 400 && errMsg.contains("API key", ignoreCase = true) -> lang.t(
+            "API key rejected (400): $errMsg. Use Test Key in Settings to check.",
+            "API-avain hylättiin (400): $errMsg. Tarkista avain Asetuksissa Testaa-napilla.",
+        )
+        code == 401 || code == 403 -> lang.t(
+            "API key was rejected ($code): $errMsg",
+            "API-avain hylättiin ($code): $errMsg",
+        )
+        else -> "Gemini $code ($targetModel): $errMsg"
+    }
+
+    companion object {
+        val RETRY_WAITS_SEC = listOf(2, 5, 10)
+        val BUSY_CODES = setOf(500, 503)
+        val RETRYABLE_CODES = setOf(429, 500, 503)
+        const val API = "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent"
+        const val LIST_MODELS_API = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100"
+
+        data class KeyTestResult(
+            val ok: Boolean,
+            val message: String,
+            val modelIds: List<String> = emptyList(),
+        )
+
+        fun testKeyAndListModels(apiKey: String, lang: Lang): KeyTestResult {
+            val cleanKey = apiKey.trim().replace(Regex("\\s+"), "")
+            if (cleanKey.isEmpty()) {
+                return KeyTestResult(false, lang.t("Key is empty.", "Avain on tyhjä."))
+            }
+            return try {
+                val (code, body) = OkHttpPost.get(LIST_MODELS_API, mapOf("x-goog-api-key" to cleanKey))
+                val json = runCatching { JSONObject(body) }.getOrNull()
+                if (code in 200..299 && json != null) {
+                    val modelsArr = json.optJSONArray("models") ?: JSONArray()
+                    val ids = buildList {
+                        for (i in 0 until modelsArr.length()) {
+                            val m = modelsArr.optJSONObject(i) ?: continue
+                            val methods = m.optJSONArray("supportedGenerationMethods")
+                            var supportsGenerate = false
+                            if (methods != null) {
+                                for (j in 0 until methods.length()) {
+                                    if (methods.optString(j) == "generateContent") {
+                                        supportsGenerate = true
+                                        break
+                                    }
+                                }
+                            }
+                            if (supportsGenerate) {
+                                val id = m.optString("name").substringAfter("models/")
+                                if (id.startsWith("gemini-") && !id.startsWith("gemini-2.") && !id.startsWith("gemini-1.")) {
+                                    add(id)
+                                }
+                            }
+                        }
+                    }
+                    KeyTestResult(
+                        ok = true,
+                        message = lang.t(
+                            "Key valid ✓ Found ${ids.size} available models.",
+                            "Avain toimii ✓ Löytyi ${ids.size} saatavilla olevaa mallia.",
+                        ),
+                        modelIds = ids,
+                    )
+                } else {
+                    val err = json?.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() } ?: "HTTP $code"
+                    KeyTestResult(false, "HTTP $code: $err")
+                }
+            } catch (e: Exception) {
+                KeyTestResult(false, lang.t("Network error: ${e.message}", "Verkkovirhe: ${e.message}"))
+            }
+        }
+
+        fun textContent(role: String, text: String): JSONObject = JSONObject().apply {
+            put("role", role)
+            put("parts", JSONArray().put(JSONObject().put("text", text)))
+        }
+
+        fun declarations(): JSONArray = JSONArray().put(
+            JSONObject().apply {
+                val fnDecls = JSONArray()
+                for (t in PhoneTools.ALL) {
+                    fnDecls.put(
+                        JSONObject().apply {
+                            put("name", t.name)
+                            put("description", t.description)
+                            if (t.params.isNotEmpty()) {
+                                put(
+                                    "parameters",
+                                    JSONObject().apply {
+                                        put("type", "object")
+                                        put("properties", t.propertiesJson())
+                                        put("required", t.requiredJson())
+                                    }
+                                )
+                            }
+                        }
+                    )
+                }
+                put("functionDeclarations", fnDecls)
+            }
+        )
+    }
+}

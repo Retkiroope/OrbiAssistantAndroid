@@ -1,0 +1,915 @@
+package com.example.orbi.ui
+
+import android.os.SystemClock
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AutoAwesome
+import androidx.compose.material.icons.filled.Bolt
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.KeyboardArrowDown
+import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material.icons.outlined.VolumeUp
+import androidx.compose.material3.Button
+import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.OutlinedTextFieldDefaults
+import androidx.compose.material3.Text
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.font.FontStyle
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import com.example.orbi.OrbState
+import com.example.orbi.OrbiUiState
+import com.example.orbi.core.Lang
+import com.example.orbi.core.Models
+import com.example.orbi.core.Turn
+import com.example.ui.theme.OrbiThemeTokens
+
+@Composable
+fun ChatScreen(
+    state: OrbiUiState,
+    showNavIconsInHeader: Boolean,
+    withMic: (() -> Unit) -> Boolean,
+    onUpdateDraft: (String) -> Unit,
+    onReplaceDraftWord: (Int, String) -> Unit,
+    onUndoAutoFixedWord: (Int) -> Unit,
+    onCancelTimer: (String) -> Unit,
+    onRemoveQueuedPrompt: (String) -> Unit,
+    onSendDraft: () -> Unit,
+    onQuickCommand: (String) -> Unit,
+    onNewChat: () -> Unit,
+    onStop: () -> Unit,
+    onTalkStart: () -> Unit,
+    onTalkEnd: () -> Unit,
+    onSpeakTurn: (String) -> Unit,
+    onToggleLang: () -> Unit,
+    onToggleVoice: () -> Unit,
+    onDismissLearned: () -> Unit,
+    onOpenModelPicker: () -> Unit,
+    onOpenChats: () -> Unit,
+    onOpenUsage: () -> Unit,
+    onOpenSettings: () -> Unit,
+) {
+    val lang = state.lang
+    val ext = OrbiThemeTokens.extended
+    val listState = rememberLazyListState()
+
+    LaunchedEffect(state.turns.size) {
+        if (state.turns.isNotEmpty()) {
+            listState.animateScrollToItem(state.turns.lastIndex)
+        }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding()
+            .navigationBarsPadding(),
+    ) {
+        // Top Row 1: Brand + quick toggles & nav icons
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 2.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            OrbiCoreCanvas(
+                state = state.orb,
+                size = 30.dp,
+                rmsLevel = state.rmsLevel,
+            )
+            Spacer(Modifier.width(10.dp))
+            Text(
+                text = "ORBI",
+                style = MaterialTheme.typography.titleLarge,
+                color = MaterialTheme.colorScheme.onBackground,
+            )
+
+            Spacer(Modifier.weight(1f))
+
+            // Compact Language Pill (FI / EN)
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .clickable(onClick = onToggleLang)
+                    .padding(horizontal = 10.dp, vertical = 7.dp)
+                    .testTag("language_toggle_button"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Text(
+                    text = lang.code.uppercase(),
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+
+            IconButton(
+                onClick = onToggleVoice,
+                modifier = Modifier
+                    .size(44.dp)
+                    .testTag("voice_toggle_button"),
+            ) {
+                Icon(
+                    imageVector = if (state.settings.voiceOn) {
+                        Icons.AutoMirrored.Filled.VolumeUp
+                    } else {
+                        Icons.AutoMirrored.Filled.VolumeOff
+                    },
+                    contentDescription = lang.t("Toggle voice output", "Ääni päälle/pois"),
+                    tint = if (state.settings.voiceOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(20.dp),
+                )
+            }
+
+            if (showNavIconsInHeader) {
+                IconButton(
+                    onClick = onOpenChats,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .testTag("nav_chats_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.History,
+                        contentDescription = lang.t("Chats", "Keskustelut"),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                IconButton(
+                    onClick = onOpenSettings,
+                    modifier = Modifier
+                        .size(44.dp)
+                        .testTag("nav_settings_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Settings,
+                        contentDescription = lang.t("Settings", "Asetukset"),
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+            }
+        }
+
+        // Top Row 2: Uncrowded, always-tappable Model Selector Pill + Usage button
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 16.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            val modelLabel = Models.badgeLabel(state.settings.model)
+            val modelAccent = providerAccent(state.settings.provider)
+            Row(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .border(1.dp, modelAccent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                    .clickable(onClick = onOpenModelPicker)
+                    .padding(horizontal = 12.dp, vertical = 9.dp)
+                    .testTag("model_picker_pill"),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Box(
+                    Modifier
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(modelAccent)
+                )
+                Spacer(Modifier.width(8.dp))
+                Text(
+                    text = modelLabel,
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Spacer(Modifier.width(4.dp))
+                Icon(
+                    imageVector = Icons.Filled.KeyboardArrowDown,
+                    contentDescription = lang.t("Change model", "Vaihda malli"),
+                    tint = modelAccent,
+                    modifier = Modifier.size(18.dp),
+                )
+            }
+
+            if (showNavIconsInHeader) {
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.surface)
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+                        .clickable(onClick = onOpenUsage)
+                        .padding(horizontal = 12.dp, vertical = 9.dp)
+                        .testTag("nav_usage_button"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.BarChart,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Text(
+                        text = lang.t("Usage", "Käyttö"),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+        }
+
+        HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+        // Compact floating countdown timers & delayed-action chips
+        FloatingTimersRow(
+            timers = state.activeTimers,
+            onCancelTimer = onCancelTimer,
+        )
+
+        // Learned speech correction toast pill
+        AnimatedVisibility(
+            visible = state.lastLearnedBanner != null,
+            enter = fadeIn() + slideInVertically(),
+            exit = fadeOut() + slideOutVertically(),
+        ) {
+            state.lastLearnedBanner?.let { banner ->
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 8.dp)
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.primaryContainer)
+                        .border(1.dp, MaterialTheme.colorScheme.primary.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                        .padding(start = 12.dp, end = 6.dp, top = 6.dp, bottom = 6.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.AutoAwesome,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                    Spacer(Modifier.width(8.dp))
+                    Text(
+                        text = banner,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.weight(1f),
+                    )
+                    IconButton(onClick = onDismissLearned, modifier = Modifier.size(32.dp)) {
+                        Icon(
+                            imageVector = Icons.Filled.Close,
+                            contentDescription = lang.t("Dismiss", "Sulje"),
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(16.dp),
+                        )
+                    }
+                }
+            }
+        }
+
+        // Main Chat / Empty Hero Area (centered reading column for tablets/foldables)
+        Box(
+            modifier = Modifier
+                .weight(1f)
+                .fillMaxWidth(),
+            contentAlignment = Alignment.TopCenter,
+        ) {
+            if (state.turns.isEmpty()) {
+                EmptyHeroState(
+                    state = state,
+                    onQuickCommand = onQuickCommand,
+                    onOpenSettings = onOpenSettings,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .widthIn(max = 680.dp),
+                )
+            } else {
+                LazyColumn(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .widthIn(max = 740.dp),
+                    state = listState,
+                    contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
+                    verticalArrangement = Arrangement.spacedBy(14.dp),
+                ) {
+                    items(state.turns, key = { it.id }) { turn ->
+                        MessageBubble(
+                            turn = turn,
+                            lang = lang,
+                            onSpeak = { onSpeakTurn(turn.text) },
+                        )
+                    }
+                }
+            }
+        }
+
+        // Expandable Live Steps / Busy-Wait Status Pill
+        LiveStepsPill(
+            orb = state.orb,
+            status = state.status,
+            steps = state.liveSteps,
+        )
+
+        // Queued follow-up prompts bar
+        Box(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.Center,
+        ) {
+            QueuedPromptsBar(
+                queued = state.queuedPrompts,
+                lang = lang,
+                onRemove = onRemoveQueuedPrompt,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 740.dp),
+            )
+        }
+
+        // Composer Dock
+        Box(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.Center,
+        ) {
+            ComposerDock(
+                state = state,
+                withMic = withMic,
+                onUpdateDraft = onUpdateDraft,
+                onReplaceDraftWord = onReplaceDraftWord,
+                onUndoAutoFixedWord = onUndoAutoFixedWord,
+                onSendDraft = onSendDraft,
+                onNewChat = onNewChat,
+                onStop = onStop,
+                onTalkStart = onTalkStart,
+                onTalkEnd = onTalkEnd,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .widthIn(max = 740.dp),
+            )
+        }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun EmptyHeroState(
+    state: OrbiUiState,
+    onQuickCommand: (String) -> Unit,
+    onOpenSettings: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val lang = state.lang
+    val ext = OrbiThemeTokens.extended
+    val quickChips = state.rankedQuickCommands
+    val hasUsageHistory = quickChips.any { it.useCount > 0 }
+
+    Column(
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp, vertical = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Spacer(Modifier.height(16.dp))
+
+        Box(
+            modifier = Modifier
+                .size(164.dp)
+                .background(
+                    Brush.radialGradient(
+                        listOf(
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.14f),
+                            Color.Transparent,
+                        )
+                    ),
+                    CircleShape,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            OrbiCoreCanvas(
+                state = state.orb,
+                size = 112.dp,
+                rmsLevel = state.rmsLevel,
+            )
+        }
+
+        Spacer(Modifier.height(14.dp))
+        Text(
+            text = lang.t("Ready when you are.", "Valmiina auttamaan."),
+            style = MaterialTheme.typography.headlineMedium,
+            color = MaterialTheme.colorScheme.onBackground,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = lang.t(
+                "Type a message, tap or hold the mic to talk, or tap an instant command below.",
+                "Kirjoita viesti, napauta tai pidä mikrofonia puhuaksesi tai kokeile pikakomentoa.",
+            ),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.widthIn(max = 360.dp),
+        )
+
+        if (!state.hasActiveProviderKey) {
+            Spacer(Modifier.height(20.dp))
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(MaterialTheme.colorScheme.surface)
+                    .border(1.dp, ext.thinking.copy(alpha = 0.4f), RoundedCornerShape(18.dp))
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(40.dp)
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(ext.thinkingContainer),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Key,
+                        contentDescription = null,
+                        tint = ext.thinking,
+                        modifier = Modifier.size(20.dp),
+                    )
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                    Text(
+                        text = lang.t("Add an AI key for full chat", "Lisää AI-avain keskusteluun"),
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                    Text(
+                        text = lang.t(
+                            "Instant phone commands work offline. Add a free Gemini, Groq, or OpenRouter key in Settings for AI answers.",
+                            "Pikakomennot toimivat jo ilman avainta. Lisää ilmainen Gemini-, Groq- tai OpenRouter-avain Asetuksissa.",
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+                Button(
+                    onClick = onOpenSettings,
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = MaterialTheme.colorScheme.primary,
+                        contentColor = MaterialTheme.colorScheme.onPrimary,
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+                    modifier = Modifier.testTag("empty_add_key_button"),
+                ) {
+                    Text(lang.t("Keys", "Avaimet"), style = MaterialTheme.typography.labelLarge)
+                }
+            }
+        }
+
+        Spacer(Modifier.height(24.dp))
+        Text(
+            text = if (hasUsageHistory) {
+                lang.t("MOST USED INSTANT COMMANDS", "SUOSITUIMMAT PIKAKOMENNOT")
+            } else {
+                lang.t("INSTANT COMMANDS (NO KEY NEEDED)", "PIKAKOMENNOT (EI VAADI AVAINTA)")
+            },
+            style = MaterialTheme.typography.labelSmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Spacer(Modifier.height(10.dp))
+
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            quickChips.forEachIndexed { idx, cmd ->
+                val borderCol = when {
+                    cmd.isCustom -> MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                    cmd.useCount > 0 && idx < 3 -> MaterialTheme.colorScheme.primary.copy(alpha = 0.32f)
+                    else -> MaterialTheme.colorScheme.outline
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.surface)
+                        .border(1.dp, borderCol, RoundedCornerShape(14.dp))
+                        .clickable { onQuickCommand(cmd.prompt) }
+                        .padding(horizontal = 14.dp, vertical = 10.dp)
+                        .testTag("quick_chip_$idx"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    if (cmd.isCustom) {
+                        Icon(
+                            imageVector = Icons.Filled.Bolt,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                    Text(
+                        text = cmd.label,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
+    }
+}
+
+@Composable
+private fun MessageBubble(
+    turn: Turn,
+    lang: Lang,
+    onSpeak: () -> Unit,
+) {
+    val ext = OrbiThemeTokens.extended
+    val clipboard = LocalClipboardManager.current
+
+    if (turn.role == "note") {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Text(
+                text = turn.text,
+                style = MaterialTheme.typography.bodySmall.copy(fontStyle = FontStyle.Italic),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                textAlign = TextAlign.Center,
+                modifier = Modifier
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                    .padding(horizontal = 12.dp, vertical = 6.dp),
+            )
+        }
+        return
+    }
+
+    val isUser = turn.role == "user"
+    Column(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalAlignment = if (isUser) Alignment.End else Alignment.Start,
+    ) {
+        Box(
+            modifier = Modifier
+                .widthIn(max = 340.dp)
+                .clip(
+                    RoundedCornerShape(
+                        topStart = 20.dp,
+                        topEnd = 20.dp,
+                        bottomStart = if (isUser) 20.dp else 6.dp,
+                        bottomEnd = if (isUser) 6.dp else 20.dp,
+                    )
+                )
+                .background(
+                    if (isUser) MaterialTheme.colorScheme.primaryContainer
+                    else MaterialTheme.colorScheme.surface
+                )
+                .border(
+                    width = 1.dp,
+                    color = if (isUser) MaterialTheme.colorScheme.primary.copy(alpha = 0.38f)
+                    else MaterialTheme.colorScheme.outlineVariant,
+                    shape = RoundedCornerShape(
+                        topStart = 20.dp,
+                        topEnd = 20.dp,
+                        bottomStart = if (isUser) 20.dp else 6.dp,
+                        bottomEnd = if (isUser) 6.dp else 20.dp,
+                    ),
+                )
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+        ) {
+            if (isUser) {
+                Text(
+                    text = turn.text,
+                    style = MaterialTheme.typography.bodyLarge,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+            } else {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (!turn.thinking.isNullOrBlank() || turn.steps.isNotEmpty()) {
+                        CollapsibleThinkingBlock(
+                            thinking = turn.thinking.orEmpty(),
+                            steps = turn.steps,
+                            lang = lang,
+                        )
+                    }
+                    RichMarkdownText(
+                        markdown = turn.text,
+                        textColor = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
+            }
+        }
+
+        if (!isUser) {
+            Row(
+                modifier = Modifier.padding(top = 3.dp, start = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                val modelText = turn.model.orEmpty()
+                val badgeColor = when {
+                    modelText.contains("Claude", ignoreCase = true) -> ext.claudeAccent
+                    modelText.contains("Llama", ignoreCase = true) ||
+                        modelText.contains("Qwen", ignoreCase = true) ||
+                        modelText.contains("Groq", ignoreCase = true) -> ext.thinking
+                    modelText.contains("DeepSeek", ignoreCase = true) ||
+                        modelText.contains("Mistral", ignoreCase = true) ||
+                        modelText.contains("OpenRouter", ignoreCase = true) -> ext.speaking
+                    modelText.contains("Instant", ignoreCase = true) ||
+                        modelText.contains("OrbiTools", ignoreCase = true) -> MaterialTheme.colorScheme.secondary
+                    else -> MaterialTheme.colorScheme.primary
+                }
+                if (modelText.isNotBlank()) {
+                    Text(
+                        text = modelText,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = badgeColor,
+                        modifier = Modifier.padding(end = 6.dp),
+                    )
+                }
+                IconButton(
+                    onClick = { clipboard.setText(AnnotatedString(turn.text)) },
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.ContentCopy,
+                        contentDescription = "Copy reply",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+                IconButton(
+                    onClick = onSpeak,
+                    modifier = Modifier.size(32.dp),
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.VolumeUp,
+                        contentDescription = "Read aloud",
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(15.dp),
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun ComposerDock(
+    state: OrbiUiState,
+    withMic: (() -> Unit) -> Boolean,
+    onUpdateDraft: (String) -> Unit,
+    onReplaceDraftWord: (Int, String) -> Unit,
+    onUndoAutoFixedWord: (Int) -> Unit,
+    onSendDraft: () -> Unit,
+    onNewChat: () -> Unit,
+    onStop: () -> Unit,
+    onTalkStart: () -> Unit,
+    onTalkEnd: () -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val lang = state.lang
+    val haptic = LocalHapticFeedback.current
+    val listening = state.orb == OrbState.LISTENING
+    val busy = state.orb == OrbState.THINKING || state.orb == OrbState.SPEAKING
+
+    val currentListening by rememberUpdatedState(listening)
+    val currentWithMic by rememberUpdatedState(withMic)
+    val currentOnTalkStart by rememberUpdatedState(onTalkStart)
+    val currentOnTalkEnd by rememberUpdatedState(onTalkEnd)
+
+    Column(
+        modifier = modifier
+            .background(MaterialTheme.colorScheme.background)
+            .padding(horizontal = 12.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(6.dp),
+    ) {
+        AnimatedVisibility(visible = state.draftFromSpeech && state.draft.isNotBlank() && !listening) {
+            TapWordReviewBox(
+                tokens = state.draftTokens,
+                fallbackText = state.draft,
+                confirmListening = state.confirmListening,
+                lang = lang,
+                onReplaceWord = onReplaceDraftWord,
+                onUndoLearnedWord = onUndoAutoFixedWord,
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.Bottom,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            IconButton(
+                onClick = onNewChat,
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                    .testTag("new_chat_button"),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Add,
+                    contentDescription = lang.t("New chat", "Uusi keskustelu"),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            OutlinedTextField(
+                value = state.draft,
+                onValueChange = onUpdateDraft,
+                modifier = Modifier
+                    .weight(1f)
+                    .testTag("chat_draft_input"),
+                maxLines = 5,
+                placeholder = {
+                    Text(
+                        text = if (busy) {
+                            lang.t("Queue next message…", "Lisää seuraava jonoon…")
+                        } else {
+                            lang.t("Message Orbi…", "Viesti Orbille…")
+                        },
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                },
+                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                keyboardActions = KeyboardActions(
+                    onSend = { if (state.draft.isNotBlank()) onSendDraft() }
+                ),
+                shape = RoundedCornerShape(24.dp),
+                colors = OutlinedTextFieldDefaults.colors(
+                    focusedContainerColor = MaterialTheme.colorScheme.surface,
+                    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
+                    focusedBorderColor = MaterialTheme.colorScheme.primary,
+                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                    cursorColor = MaterialTheme.colorScheme.primary,
+                    focusedTextColor = MaterialTheme.colorScheme.onSurface,
+                    unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
+                ),
+            )
+
+            val micBg by animateColorAsState(
+                targetValue = if (listening) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+                label = "mic_bg",
+            )
+            // Hybrid Tap-or-Hold mic:
+            // - Short tap (< 500ms) starts hands-free listening until silence or a second tap.
+            // - Long hold (>= 500ms) stops listening when released (walkie-talkie style).
+            // Avoids premature stopListening() that caused SpeechRecognizer Error 11.
+            Box(
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(micBg)
+                    .border(
+                        width = if (listening) 2.dp else 1.dp,
+                        color = if (listening) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
+                        shape = CircleShape,
+                    )
+                    .pointerInput(Unit) {
+                        detectTapGestures(
+                            onPress = {
+                                if (currentListening) {
+                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                    tryAwaitRelease()
+                                    currentOnTalkEnd()
+                                    return@detectTapGestures
+                                }
+                                val downAt = SystemClock.elapsedRealtime()
+                                if (currentWithMic {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        currentOnTalkStart()
+                                    }
+                                ) {
+                                    tryAwaitRelease()
+                                    if (SystemClock.elapsedRealtime() - downAt >= 500L) {
+                                        currentOnTalkEnd()
+                                    }
+                                }
+                            }
+                        )
+                    }
+                    .testTag("mic_hold_button"),
+                contentAlignment = Alignment.Center,
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Mic,
+                    contentDescription = lang.t("Tap or hold to talk", "Napauta tai pidä pohjassa puhuaksesi"),
+                    tint = if (listening) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                )
+            }
+
+            // When text is typed while busy, Send enqueues into the Prompt Queue!
+            // When input is empty and busy/listening, Stop cancels the current operation.
+            val canQueueOrSend = state.draft.isNotBlank() && !listening
+            val showStop = !canQueueOrSend && (busy || listening)
+
+            IconButton(
+                onClick = {
+                    if (showStop) onStop() else onSendDraft()
+                },
+                modifier = Modifier
+                    .size(48.dp)
+                    .clip(CircleShape)
+                    .background(
+                        if (showStop || canQueueOrSend) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.surfaceVariant
+                    )
+                    .testTag("send_or_stop_button"),
+            ) {
+                Icon(
+                    imageVector = if (showStop) Icons.Filled.Stop else Icons.AutoMirrored.Filled.Send,
+                    contentDescription = when {
+                        showStop -> lang.t("Stop", "Pysäytä")
+                        busy -> lang.t("Queue message", "Lisää jonoon")
+                        else -> lang.t("Send", "Lähetä")
+                    },
+                    tint = if (showStop || canQueueOrSend) MaterialTheme.colorScheme.onPrimary
+                    else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}

@@ -1,0 +1,201 @@
+package com.example.orbi.ui
+
+import androidx.activity.compose.BackHandler
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.BarChart
+import androidx.compose.material.icons.filled.ChatBubble
+import androidx.compose.material.icons.filled.History
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.ChatBubbleOutline
+import androidx.compose.material.icons.outlined.History
+import androidx.compose.material.icons.outlined.Settings
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
+import androidx.compose.material3.NavigationRailItemDefaults
+import androidx.compose.material3.Text
+import androidx.compose.material3.VerticalDivider
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.orbi.OrbiViewModel
+
+private enum class OrbiDestination { CHAT, CHATS, USAGE, SETTINGS }
+
+@Composable
+fun OrbiApp(
+    vm: OrbiViewModel,
+    withMic: (() -> Unit) -> Boolean,
+) {
+    val state by vm.uiState.collectAsStateWithLifecycle()
+    val lang = state.lang
+    var destination by remember { mutableStateOf(OrbiDestination.CHAT) }
+    var showModelSheet by remember { mutableStateOf(false) }
+
+    BackHandler(enabled = destination != OrbiDestination.CHAT) {
+        destination = OrbiDestination.CHAT
+    }
+
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(MaterialTheme.colorScheme.background)
+            .statusBarsPadding(),
+    ) {
+        val useRail = maxWidth >= 640.dp
+
+        Row(modifier = Modifier.fillMaxSize()) {
+            if (useRail) {
+                NavigationRail(
+                    containerColor = MaterialTheme.colorScheme.surface,
+                    modifier = Modifier.fillMaxHeight(),
+                ) {
+                    val items = listOf(
+                        Triple(OrbiDestination.CHAT, lang.t("Chat", "Chat"), Icons.Filled.ChatBubble to Icons.Outlined.ChatBubbleOutline),
+                        Triple(OrbiDestination.CHATS, lang.t("History", "Historia"), Icons.Filled.History to Icons.Outlined.History),
+                        Triple(OrbiDestination.USAGE, lang.t("Usage", "Käyttö"), Icons.Filled.BarChart to Icons.Outlined.BarChart),
+                        Triple(OrbiDestination.SETTINGS, lang.t("Settings", "Asetukset"), Icons.Filled.Settings to Icons.Outlined.Settings),
+                    )
+                    for ((dest, label, icons) in items) {
+                        val selected = destination == dest
+                        NavigationRailItem(
+                            selected = selected,
+                            onClick = {
+                                if (dest == OrbiDestination.CHATS) vm.refreshChats()
+                                if (dest == OrbiDestination.SETTINGS) vm.refreshPlatformStatus()
+                                destination = dest
+                            },
+                            icon = {
+                                Icon(
+                                    imageVector = if (selected) icons.first else icons.second,
+                                    contentDescription = label,
+                                )
+                            },
+                            label = { Text(label, style = MaterialTheme.typography.labelSmall) },
+                            colors = NavigationRailItemDefaults.colors(
+                                selectedIconColor = MaterialTheme.colorScheme.primary,
+                                selectedTextColor = MaterialTheme.colorScheme.primary,
+                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
+                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
+                            ),
+                            modifier = Modifier.padding(vertical = 4.dp),
+                        )
+                    }
+                }
+                VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            }
+
+            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                AnimatedContent(
+                    targetState = destination,
+                    transitionSpec = { fadeIn() togetherWith fadeOut() },
+                    label = "orbi_nav",
+                ) { current ->
+                    when (current) {
+                        OrbiDestination.CHAT -> ChatScreen(
+                            state = state,
+                            showNavIconsInHeader = !useRail,
+                            withMic = withMic,
+                            onUpdateDraft = vm::updateDraft,
+                            onReplaceDraftWord = vm::replaceDraftWord,
+                            onUndoAutoFixedWord = vm::undoAutoFixedWord,
+                            onCancelTimer = vm::cancelTimer,
+                            onRemoveQueuedPrompt = vm::removeQueuedPrompt,
+                            onSendDraft = vm::sendDraft,
+                            onQuickCommand = { vm.send(it, spoken = false) },
+                            onNewChat = vm::newChat,
+                            onStop = vm::stop,
+                            onTalkStart = vm::talkStart,
+                            onTalkEnd = vm::talkEnd,
+                            onSpeakTurn = vm::speakTurn,
+                            onToggleLang = vm::toggleLang,
+                            onToggleVoice = vm::toggleVoice,
+                            onDismissLearned = vm::clearLearnedBanner,
+                            onOpenModelPicker = { showModelSheet = true },
+                            onOpenChats = {
+                                vm.refreshChats()
+                                destination = OrbiDestination.CHATS
+                            },
+                            onOpenUsage = { destination = OrbiDestination.USAGE },
+                            onOpenSettings = {
+                                vm.refreshPlatformStatus()
+                                destination = OrbiDestination.SETTINGS
+                            },
+                        )
+
+                        OrbiDestination.CHATS -> ChatsScreen(
+                            state = state,
+                            showBack = !useRail,
+                            onOpenChat = vm::openChat,
+                            onDeleteChat = vm::deleteChat,
+                            onNewChat = vm::newChat,
+                            onBack = { destination = OrbiDestination.CHAT },
+                        )
+
+                        OrbiDestination.USAGE -> UsageScreen(
+                            state = state,
+                            showBack = !useRail,
+                            onNewChat = vm::newChat,
+                            onBack = { destination = OrbiDestination.CHAT },
+                        )
+
+                        OrbiDestination.SETTINGS -> SettingsScreen(
+                            state = state,
+                            engine = vm.engine,
+                            showBack = !useRail,
+                            onUpdateSettings = vm::updateSettings,
+                            onSaveKey = vm::saveKey,
+                            onTestGeminiKey = { vm.testGeminiKeyAndFetchModels(1) },
+                            onOpenModelPicker = { showModelSheet = true },
+                            onTestVoice = vm::testVoice,
+                            onAddNote = vm::addManualNote,
+                            onRemoveNote = vm::removeNote,
+                            onAddSpeechRule = vm::addSpeechRule,
+                            onRemoveSpeechRule = vm::removeSpeechRule,
+                            onSaveCustomCommand = vm::saveCustomCommand,
+                            onRemoveCustomCommand = vm::removeCustomCommand,
+                            onRunCustomCommand = { trigger ->
+                                destination = OrbiDestination.CHAT
+                                vm.send(trigger, spoken = false)
+                            },
+                            onBack = { destination = OrbiDestination.CHAT },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    if (showModelSheet) {
+        ModelPickerSheet(
+            state = state,
+            onSelectModel = vm::pickModel,
+            onFetchLiveModels = { vm.testGeminiKeyAndFetchModels(1) },
+            onOpenSettings = {
+                vm.refreshPlatformStatus()
+                destination = OrbiDestination.SETTINGS
+            },
+            onDismiss = { showModelSheet = false },
+        )
+    }
+}

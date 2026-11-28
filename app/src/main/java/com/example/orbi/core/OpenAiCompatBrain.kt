@@ -1,0 +1,243 @@
+package com.example.orbi.core
+
+import org.json.JSONArray
+import org.json.JSONObject
+
+/**
+ * OpenAI-compatible Chat Completions REST brain powering Groq (free ultra-fast tier)
+ * and OpenRouter (free :free models). Supports PhoneTools function calling, smart
+ * busy-wait retry countdown on 429/500/502/503, reasoning/thinking extraction, and
+ * graceful tool-free retry if a specific free endpoint does not support tools.
+ */
+class OpenAiCompatBrain(
+    override val provider: Provider,
+    private val apiKey: String,
+    override val model: String,
+    private val tools: ToolRunner,
+    private val endpoint: String = defaultEndpoint(provider),
+    private val http: HttpPost = OkHttpPost,
+    private val sleep: (Long) -> Unit = { Thread.sleep(it) },
+) : Brain {
+
+    override fun respond(ask: Ask): Reply {
+        val key = apiKey.trim().replace(Regex("\\s+"), "")
+        if (key.isEmpty()) {
+            val url = if (provider == Provider.GROQ) "console.groq.com" else "openrouter.ai"
+            throw BrainError(
+                ask.lang.t(
+                    "No ${provider.displayName} API key yet. Add your free key from $url in Settings.",
+                    "${provider.displayName} API -avainta ei ole vielä. Lisää ilmainen avain ($url) Asetuksissa.",
+                )
+            )
+        }
+
+        val systemText = SystemPrompt.build(
+            modelId = model,
+            maker = provider.maker,
+            lang = ask.lang,
+            notes = ask.notes,
+            accessibilityEnabled = ask.accessibilityEnabled,
+            summaryVoice = ask.summaryVoice,
+        )
+
+        val messages = JSONArray().apply {
+            put(JSONObject().apply {
+                put("role", "system")
+                put("content", systemText)
+            })
+            for (t in ask.history) {
+                if (t.role == "note" || t.text.isBlank()) continue
+                put(JSONObject().apply {
+                    put("role", if (t.role == "assistant") "assistant" else "user")
+                    put("content", t.text)
+                })
+            }
+            put(JSONObject().apply {
+                put("role", "user")
+                put("content", SystemPrompt.tag(ask.text, ask.spoken))
+            })
+        }
+
+        val headers = buildMap {
+            put("Content-Type", "application/json")
+            put("Authorization", "Bearer $key")
+            if (provider == Provider.OPENROUTER) {
+                put("HTTP-Referer", "https://orbi.local")
+                put("X-Title", "Orbi Android")
+            }
+        }
+
+        var includeTools = true
+        var usedModel = model
+        val collectedThinking = mutableListOf<String>()
+
+        repeat(Brain.MAX_ROUNDS) {
+            val json = postWithRetry(headers, messages, includeTools, ask) { retryWithoutTools ->
+                includeTools = !retryWithoutTools
+            }
+
+            json.optString("model").takeIf { it.isNotBlank() }?.let { usedModel = it }
+            val choices = json.optJSONArray("choices")
+            if (choices == null || choices.length() == 0) {
+                throw BrainError(
+                    ask.lang.t(
+                        "${provider.displayName} returned an empty response.",
+                        "${provider.displayName} palautti tyhjän vastauksen.",
+                    )
+                )
+            }
+            val msg = choices.getJSONObject(0).optJSONObject("message") ?: JSONObject()
+
+            val reasoning = msg.optString("reasoning").ifBlank { msg.optString("reasoning_content") }.trim()
+            if (reasoning.isNotEmpty()) collectedThinking.add(reasoning)
+
+            val toolCalls = msg.optJSONArray("tool_calls")
+            if (toolCalls == null || toolCalls.length() == 0) {
+                val content = msg.optString("content").trim()
+                return Reply(
+                    text = content,
+                    model = usedModel,
+                    thinking = collectedThinking.joinToString("\n\n").ifBlank { null },
+                )
+            }
+
+            // Record assistant tool-call turn
+            messages.put(msg)
+
+            for (i in 0 until toolCalls.length()) {
+                val call = toolCalls.optJSONObject(i) ?: continue
+                val callId = call.optString("id")
+                val fn = call.optJSONObject("function") ?: continue
+                val name = fn.optString("name")
+                val argsRaw = fn.optString("arguments", "{}")
+                val argsJson = runCatching { JSONObject(argsRaw) }.getOrElse { JSONObject() }
+
+                ask.onStep(PhoneTools.step(name, ask.lang))
+                val result = runCatching { tools.run(name, argsJson) }.getOrElse { "Error: ${it.message}" }
+                messages.put(JSONObject().apply {
+                    put("role", "tool")
+                    put("tool_call_id", callId)
+                    put("name", name)
+                    put("content", result)
+                })
+            }
+        }
+
+        throw BrainError(
+            ask.lang.t("Stopped after too many tool steps.", "Pysähtyi: liian monta työvaihetta.")
+        )
+    }
+
+    private fun postWithRetry(
+        headers: Map<String, String>,
+        messages: JSONArray,
+        initialIncludeTools: Boolean,
+        ask: Ask,
+        onToolsUnsupported: (Boolean) -> Unit,
+    ): JSONObject {
+        val lang = ask.lang
+        val maxRetries = RETRY_WAITS_SEC.size
+        var useTools = initialIncludeTools
+        var lastErr = ""
+
+        for (attempt in 0..maxRetries) {
+            val payload = JSONObject().apply {
+                put("model", model)
+                put("messages", messages)
+                if (useTools) {
+                    put("tools", toolDefinitions())
+                    put("tool_choice", "auto")
+                }
+            }.toString()
+
+            val (code, rawBody) = try {
+                http.post(endpoint, headers, payload)
+            } catch (e: Exception) {
+                throw BrainError(
+                    lang.t(
+                        "Network error contacting ${provider.displayName}: ${e.message}",
+                        "Verkkovirhe ${provider.displayName}-yhteydessä: ${e.message}",
+                    )
+                )
+            }
+
+            val json = runCatching { JSONObject(rawBody) }.getOrNull()
+            if (code in 200..299 && json != null) return json
+
+            val errMsg = json?.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() } ?: "HTTP $code"
+
+            // If a specific free model rejects tools (400/404), retry seamlessly as plain chat
+            if (useTools && (code == 400 || code == 404) &&
+                (errMsg.contains("tool", ignoreCase = true) || errMsg.contains("function", ignoreCase = true))
+            ) {
+                useTools = false
+                onToolsUnsupported(true)
+                continue
+            }
+
+            lastErr = when (code) {
+                401, 403 -> lang.t(
+                    "${provider.displayName} API key was rejected ($code). Check it in Settings.",
+                    "${provider.displayName} API -avain hylättiin ($code). Tarkista se Asetuksissa.",
+                )
+                429 -> lang.t(
+                    "${provider.displayName} rate limit reached (429): $errMsg",
+                    "${provider.displayName} -raja täynnä (429): $errMsg",
+                )
+                else -> "${provider.displayName} $code ($model): $errMsg"
+            }
+
+            if (code in RETRYABLE_CODES && attempt < maxRetries) {
+                val waitSec = RETRY_WAITS_SEC[attempt]
+                for (remaining in waitSec downTo 1) {
+                    ask.onStep(
+                        lang.t(
+                            "${provider.displayName} busy ($code) — retrying in ${remaining}s (${attempt + 1}/$maxRetries)…",
+                            "${provider.displayName} ruuhkainen ($code) — yritetään uudelleen ${remaining} s (${attempt + 1}/$maxRetries)…",
+                        )
+                    )
+                    sleep(1000L)
+                }
+                continue
+            }
+            break
+        }
+        throw BrainError(lastErr)
+    }
+
+    companion object {
+        val RETRY_WAITS_SEC = listOf(2, 5, 10)
+        val RETRYABLE_CODES = setOf(429, 500, 502, 503)
+
+        fun defaultEndpoint(provider: Provider): String = when (provider) {
+            Provider.GROQ -> "https://api.groq.com/openai/v1/chat/completions"
+            Provider.OPENROUTER -> "https://openrouter.ai/api/v1/chat/completions"
+            else -> "https://api.groq.com/openai/v1/chat/completions"
+        }
+
+        fun toolDefinitions(): JSONArray = JSONArray().apply {
+            for (t in PhoneTools.ALL) {
+                put(
+                    JSONObject().apply {
+                        put("type", "function")
+                        put(
+                            "function",
+                            JSONObject().apply {
+                                put("name", t.name)
+                                put("description", t.description)
+                                put(
+                                    "parameters",
+                                    JSONObject().apply {
+                                        put("type", "object")
+                                        put("properties", t.propertiesJson())
+                                        put("required", t.requiredJson())
+                                    }
+                                )
+                            }
+                        )
+                    }
+                )
+            }
+        }
+    }
+}
