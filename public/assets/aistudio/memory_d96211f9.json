@@ -1,5 +1,0 @@
-[
-  "For a Server Wait scan: open Server Wait Estimator first, confirm on screen it is open (it takes a moment) and the game's server page is visible, then run the ServerWaitScan script and check the result.",
-  "Do not suggest alternative words or wording corrections. The user corrects words by rewriting them.",
-  "When Orbi is open minimized, it should tell the model it has picked by voice."
-]

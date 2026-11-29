@@ -16,3 +16,7 @@
 local.properties
 .env
 debug.keystore
+keystore.properties
+*.jks
+*.keystore
+public/assets/aistudio/
