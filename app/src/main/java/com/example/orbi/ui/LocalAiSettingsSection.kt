@@ -156,15 +156,40 @@ internal fun LocalAiSettingsSection(
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 SettingsRowDivider()
 
+                val isOrbiToolsSmartActive = settings.provider == Provider.ORBI_TOOLS &&
+                    settings.orbiToolsModel == Models.ORBI_TOOLS_SMART_ID
                 SettingsToggleRow(
-                    label = lang.t("Smart OrbiTools Assist", "Älykäs OrbiTools-apu"),
+                    label = lang.t("Use OrbiTools Smart mode", "Käytä OrbiTools Smart -tilaa"),
                     hint = lang.t(
-                        "When in OrbiTools mode, unrecognized natural commands fall back to your local model offline.",
-                        "OrbiTools-tilassa tunnistamattomat komennot ohjataan paikalliselle mallille ilman nettiä.",
+                        "Powers OrbiTools with your Local AI so natural commands are translated into phone tools or answered offline.",
+                        "Tehostaa OrbiToolsin paikallisella AI:lla, jolloin luonnolliset komennot käännetään puhelintyökaluiksi tai vastataan offline-tilassa.",
                     ),
-                    checked = settings.localAssistOrbiTools,
+                    checked = isOrbiToolsSmartActive,
                     testTag = "local_assist_orbitools_switch",
-                    onCheckedChange = { onUpdateSettings(settings.copy(localAssistOrbiTools = it)) },
+                    onCheckedChange = { enable ->
+                        onUpdateSettings(
+                            if (enable) {
+                                settings.copy(
+                                    provider = Provider.ORBI_TOOLS,
+                                    orbiToolsModel = Models.ORBI_TOOLS_SMART_ID,
+                                    localAiEnabled = true,
+                                )
+                            } else {
+                                settings.copy(orbiToolsModel = Models.ORBI_TOOLS_ID)
+                            }
+                        )
+                    },
+                )
+
+                SettingsToggleRow(
+                    label = lang.t("Local-first smart router (save credits)", "Paikallinen reititin (säästä krediittejä)"),
+                    hint = lang.t(
+                        "Even when Claude, Gemini, or OpenRouter is active, Local AI handles simple phone actions first and automatically escalates complex questions to your cloud model.",
+                        "Vaikka Claude, Gemini tai OpenRouter on valittuna, paikallinen AI hoitaa yksinkertaiset puhelinkomennot ensin ja siirtää vaativammat kysymykset automaattisesti pilvimallille.",
+                    ),
+                    checked = settings.localFirstRouter,
+                    testTag = "local_first_router_switch",
+                    onCheckedChange = { onUpdateSettings(settings.copy(localFirstRouter = it)) },
                 )
 
                 SettingsToggleRow(

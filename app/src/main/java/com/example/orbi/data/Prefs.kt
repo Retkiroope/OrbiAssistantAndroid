@@ -20,8 +20,9 @@ data class Settings(
     val openRouterModel: String = Models.default(Provider.OPENROUTER),
     val claudeModel: String = Models.default(Provider.CLAUDE),
     val localModel: String = Models.default(Provider.LOCAL),
+    val orbiToolsModel: String = Models.default(Provider.ORBI_TOOLS),
     val localAiEnabled: Boolean = false,
-    val localAssistOrbiTools: Boolean = true,
+    val localFirstRouter: Boolean = false,
     val localUseGpu: Boolean = false,
     val localAutoUnloadMinutes: Int = 5,
     val freeOnly: Boolean = false,
@@ -41,7 +42,7 @@ data class Settings(
 ) {
     val model: String
         get() = when (provider) {
-            Provider.ORBI_TOOLS -> Models.ORBI_TOOLS_ID
+            Provider.ORBI_TOOLS -> orbiToolsModel
             Provider.LOCAL -> localModel
             Provider.GEMINI -> geminiModel
             Provider.OPENROUTER -> openRouterModel
@@ -58,8 +59,9 @@ class Prefs(context: Context) {
         openRouterModel = Models.resolve(Provider.OPENROUTER, sp.getString("openrouter_model", null)),
         claudeModel = Models.resolve(Provider.CLAUDE, sp.getString("claude_model", null)),
         localModel = Models.resolve(Provider.LOCAL, sp.getString("local_model", null)),
+        orbiToolsModel = Models.resolve(Provider.ORBI_TOOLS, sp.getString("orbitools_model", null)),
         localAiEnabled = sp.getBoolean("local_ai_enabled", false),
-        localAssistOrbiTools = sp.getBoolean("local_assist_orbitools", true),
+        localFirstRouter = sp.getBoolean("local_first_router", false),
         localUseGpu = sp.getBoolean("local_use_gpu", false),
         localAutoUnloadMinutes = sp.getInt("local_auto_unload_minutes", 5).coerceIn(0, 60),
         freeOnly = sp.getBoolean("free_only", false),
@@ -85,8 +87,9 @@ class Prefs(context: Context) {
             .putString("openrouter_model", s.openRouterModel)
             .putString("claude_model", s.claudeModel)
             .putString("local_model", s.localModel)
+            .putString("orbitools_model", s.orbiToolsModel)
             .putBoolean("local_ai_enabled", s.localAiEnabled)
-            .putBoolean("local_assist_orbitools", s.localAssistOrbiTools)
+            .putBoolean("local_first_router", s.localFirstRouter)
             .putBoolean("local_use_gpu", s.localUseGpu)
             .putInt("local_auto_unload_minutes", s.localAutoUnloadMinutes.coerceIn(0, 60))
             .putBoolean("free_only", s.freeOnly)

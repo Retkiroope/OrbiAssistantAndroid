@@ -280,6 +280,29 @@ fun ModelPickerSheet(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
+            } else if (selectedTab == Provider.ORBI_TOOLS && !state.localLlm.hasAnyModel) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(12.dp))
+                        .background(ext.thinkingContainer)
+                        .border(1.dp, ext.thinking.copy(alpha = 0.35f), RoundedCornerShape(12.dp))
+                        .clickable {
+                            onDismiss()
+                            onOpenSettings()
+                        }
+                        .padding(10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = lang.t(
+                            "OrbiTools Smart uses a free offline model — tap to download Qwen3 0.6B in Settings → AI & Phone.",
+                            "OrbiTools Smart käyttää ilmaista offline-mallia — napauta ladataksesi Qwen3 0.6B Asetukset → AI & Puhelin -sivulla.",
+                        ),
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurface,
+                    )
+                }
             } else if (selectedTab == Provider.LOCAL) {
                 val ramStatus = if (state.localLlm.isLoaded) {
                     lang.t(
@@ -380,14 +403,22 @@ fun ModelPickerSheet(
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
-                            val pillText = if (selectedTab == Provider.LOCAL) {
-                                if (state.localLlm.isDownloaded(m.id)) {
+                            val pillText = when {
+                                selectedTab == Provider.LOCAL -> if (state.localLlm.isDownloaded(m.id)) {
                                     lang.t("READY", "VALMIS")
                                 } else {
                                     m.tierTag
                                 }
-                            } else {
-                                m.tierTag
+                                m.id == Models.ORBI_TOOLS_SMART_ID -> if (state.localLlm.hasAnyModel) {
+                                    val engineName = Models.shortLabel(
+                                        if (state.localLlm.isDownloaded(state.settings.localModel)) state.settings.localModel
+                                        else state.localLlm.downloadedSizes.keys.firstOrNull().orEmpty()
+                                    )
+                                    lang.t("READY · $engineName", "VALMIS · $engineName")
+                                } else {
+                                    lang.t("NEEDS LOCAL MODEL", "VAATII MALLIN")
+                                }
+                                else -> m.tierTag
                             }
                             Text(
                                 text = pillText,

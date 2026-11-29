@@ -100,7 +100,17 @@ fun UsageScreen(
                         )
                         Text(
                             text = when (s.provider) {
-                                Provider.ORBI_TOOLS -> l.t("On-device local tools · Unlimited · Zero API calls", "Paikalliset työkalut · Rajaton · Ei API-kutsuja")
+                                Provider.ORBI_TOOLS -> if (s.orbiToolsModel == Models.ORBI_TOOLS_SMART_ID) {
+                                    l.t(
+                                        "OrbiTools powered by Local AI (${Models.shortLabel(s.localModel)}) · Free & Offline",
+                                        "Paikallisen AI:n tehostama OrbiTools (${Models.shortLabel(s.localModel)}) · Ilmainen & Offline",
+                                    )
+                                } else {
+                                    l.t(
+                                        "Instant rule-based phone tools · 0 MB AI RAM · Zero API calls",
+                                        "Välittömät puhelintyökalut · 0 Mt AI-muistia · Ei API-kutsuja",
+                                    )
+                                }
                                 Provider.LOCAL -> l.t(
                                     "On-device LiteRT-LM · Free & Offline · ${s.model}",
                                     "Laitteella LiteRT-LM · Ilmainen & Offline · ${s.model}",

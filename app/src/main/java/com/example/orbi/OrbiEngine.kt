@@ -151,7 +151,8 @@ data class OrbiUiState(
         get() = (settings.claudeUseVertex && hasVertexAccount) || (!hasClaudeKey && hasVertexAccount)
     val hasActiveProviderKey: Boolean
         get() = when (settings.provider) {
-            Provider.ORBI_TOOLS -> true
+            Provider.ORBI_TOOLS -> settings.orbiToolsModel != Models.ORBI_TOOLS_SMART_ID ||
+                (settings.localAiEnabled && localLlm.hasAnyModel)
             Provider.LOCAL -> settings.localAiEnabled && (localLlm.isDownloaded(settings.localModel) || localLlm.hasAnyModel)
             Provider.GEMINI -> if (settings.freeOnly) hasGeminiKey1 else (hasGeminiKey2 || hasGeminiKey1)
             Provider.OPENROUTER -> hasOpenRouterKey
@@ -446,7 +447,14 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
         if (!finalSettings.localAiEnabled && prev.localAiEnabled) {
             localLlm.unload()
             if (finalSettings.provider == Provider.LOCAL) {
-                finalSettings = finalSettings.copy(provider = Provider.ORBI_TOOLS)
+                finalSettings = finalSettings.copy(
+                    provider = Provider.ORBI_TOOLS,
+                    orbiToolsModel = Models.ORBI_TOOLS_ID,
+                )
+            } else if (finalSettings.provider == Provider.ORBI_TOOLS &&
+                finalSettings.orbiToolsModel == Models.ORBI_TOOLS_SMART_ID
+            ) {
+                finalSettings = finalSettings.copy(orbiToolsModel = Models.ORBI_TOOLS_ID)
             }
         } else if (finalSettings.localUseGpu != prev.localUseGpu && localLlm.state.value.isLoaded) {
             localLlm.unload()
@@ -467,10 +475,12 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
 
     fun setLocalAiEnabled(enabled: Boolean) {
         val current = _uiState.value.settings
-        val updated = if (!enabled && current.provider == Provider.LOCAL) {
-            current.copy(localAiEnabled = false, provider = Provider.ORBI_TOOLS)
-        } else {
-            current.copy(localAiEnabled = enabled)
+        val updated = when {
+            !enabled && current.provider == Provider.LOCAL ->
+                current.copy(localAiEnabled = false, provider = Provider.ORBI_TOOLS, orbiToolsModel = Models.ORBI_TOOLS_ID)
+            !enabled && current.provider == Provider.ORBI_TOOLS && current.orbiToolsModel == Models.ORBI_TOOLS_SMART_ID ->
+                current.copy(localAiEnabled = false, orbiToolsModel = Models.ORBI_TOOLS_ID)
+            else -> current.copy(localAiEnabled = enabled)
         }
         updateSettings(updated)
         if (!enabled) localLlm.unload()
@@ -782,7 +792,14 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
     fun pickModel(provider: Provider, modelId: String) {
         val current = _uiState.value.settings
         val updated = when (provider) {
-            Provider.ORBI_TOOLS -> current.copy(provider = Provider.ORBI_TOOLS)
+            Provider.ORBI_TOOLS -> {
+                val resolved = Models.resolve(Provider.ORBI_TOOLS, modelId)
+                current.copy(
+                    provider = Provider.ORBI_TOOLS,
+                    orbiToolsModel = resolved,
+                    localAiEnabled = if (resolved == Models.ORBI_TOOLS_SMART_ID) true else current.localAiEnabled,
+                )
+            }
             Provider.LOCAL -> current.copy(provider = Provider.LOCAL, localModel = modelId.trim(), localAiEnabled = true)
             Provider.GEMINI -> current.copy(provider = Provider.GEMINI, geminiModel = modelId.trim())
             Provider.OPENROUTER -> current.copy(provider = Provider.OPENROUTER, openRouterModel = modelId.trim())
@@ -1204,9 +1221,11 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
         }
 
         // Smart fallback: if OrbiTools guessed open_app("...") for something that is NOT an installed app
-        // or known site, and an AI provider (cloud or Local AI assist) is active, hand it to AI instead of failing!
-        val hasLocalSmartAssist = snapshot.settings.localAiEnabled &&
-            snapshot.settings.localAssistOrbiTools &&
+        // or known site, and an AI provider (or OrbiTools Smart) is active, hand it to AI instead of failing!
+        val isSmartOrbiTools = snapshot.settings.provider == Provider.ORBI_TOOLS &&
+            snapshot.settings.orbiToolsModel == Models.ORBI_TOOLS_SMART_ID
+        val hasLocalSmartAssist = isSmartOrbiTools &&
+            snapshot.settings.localAiEnabled &&
             localLlm.firstAvailableModelId() != null
         val fast = if (parsedFast is Fast.Tool &&
             parsedFast.name == "open_app" &&
@@ -1418,27 +1437,37 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
 
                     else -> {
                         val currentSettings = _uiState.value.settings
+                        val isCloudProvider = currentSettings.provider != Provider.ORBI_TOOLS &&
+                            currentSettings.provider != Provider.LOCAL
                         val useLocalDirectly = currentSettings.provider == Provider.LOCAL && !forceAi
-                        val useLocalForOrbiTools = currentSettings.provider == Provider.ORBI_TOOLS &&
+                        val useLocalForSmartOrbiTools = currentSettings.provider == Provider.ORBI_TOOLS &&
+                            currentSettings.orbiToolsModel == Models.ORBI_TOOLS_SMART_ID &&
+                            !forceAi
+                        val tryLocalFirstRouter = isCloudProvider &&
                             !forceAi &&
                             attachments.isEmpty() &&
                             currentSettings.localAiEnabled &&
-                            currentSettings.localAssistOrbiTools &&
+                            currentSettings.localFirstRouter &&
+                            !LocalLlmManager.isTooComplexForLocalRouter(effectiveText) &&
                             localLlm.firstAvailableModelId() != null
 
-                        if (useLocalDirectly || useLocalForOrbiTools) {
+                        var handledLocally = false
+                        if (useLocalDirectly || useLocalForSmartOrbiTools || tryLocalFirstRouter) {
+                            val localBadgeName = if (useLocalForSmartOrbiTools) "OrbiTools Smart" else "Local AI"
                             if (!currentSettings.localAiEnabled) {
                                 val offMsg = lang.t(
-                                    "On-Device Local AI is currently switched OFF (0 MB RAM). Turn it on in Settings → AI & Phone → On-Device Local AI, or pick another model.",
-                                    "Paikallinen AI on nyt POIS päältä (0 Mt RAM). Kytke se päälle Asetukset → AI & Puhelin → Paikallinen AI -kohdasta tai vaihda mallia.",
+                                    "On-Device Local AI is currently switched OFF (0 MB RAM). Turn it on in Settings → AI & Phone → On-Device Local AI, or switch to standard OrbiTools.",
+                                    "Paikallinen AI on nyt POIS päältä (0 Mt RAM). Kytke se päälle Asetukset → AI & Puhelin → Paikallinen AI -kohdasta tai vaihda tavalliseen OrbiTools-tilaan.",
                                 )
-                                deliverAnswer(offMsg, "Local AI", spoken, thinking = null, steps = emptyList(), inAssist = inAssist, sourcePrompt = text)
+                                deliverAnswer(offMsg, localBadgeName, spoken, thinking = null, steps = emptyList(), inAssist = inAssist, sourcePrompt = text)
+                                handledLocally = true
                             } else if (attachments.isNotEmpty() && effectiveText.isBlank()) {
                                 val attachHint = lang.t(
                                     "On-device Local AI handles text and phone commands only. Tap \"Ask AI\" or switch to Gemini/Claude to analyze photos or files.",
                                     "Paikallinen AI käsittelee vain tekstiä ja puhelinkomentoja. Napauta \"Kysy AI:lta\" tai vaihda Gemini/Claude-malliin kuvien ja tiedostojen analysointiin.",
                                 )
-                                deliverAnswer(attachHint, "Local AI", spoken, thinking = null, steps = emptyList(), inAssist = inAssist, sourcePrompt = text)
+                                deliverAnswer(attachHint, localBadgeName, spoken, thinking = null, steps = emptyList(), inAssist = inAssist, sourcePrompt = text)
+                                handledLocally = true
                             } else {
                                 val chosenLocalId = if (localLlm.hasModelFile(currentSettings.localModel)) {
                                     currentSettings.localModel
@@ -1446,13 +1475,16 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                                     localLlm.firstAvailableModelId()
                                 }
                                 if (chosenLocalId == null) {
-                                    val missingMsg = lang.t(
-                                        "No offline model downloaded yet. Open Settings → AI & Phone → On-Device Local AI to download Qwen3 0.6B (free) or import a .litertlm file.",
-                                        "Offline-mallia ei ole vielä ladattu. Avaa Asetukset → AI & Puhelin → Paikallinen AI ladataksesi ilmaisen Qwen3 0.6B -mallin tai tuodaksesi .litertlm-tiedoston.",
-                                    )
-                                    deliverAnswer(missingMsg, "Local AI", spoken, thinking = null, steps = emptyList(), inAssist = inAssist, sourcePrompt = text)
+                                    if (!tryLocalFirstRouter) {
+                                        val missingMsg = lang.t(
+                                            "OrbiTools Smart & Local AI need an offline model first. Open Settings → AI & Phone → On-Device Local AI to download Qwen3 0.6B (free) or import a .litertlm file.",
+                                            "OrbiTools Smart ja Paikallinen AI vaativat offline-mallin. Avaa Asetukset → AI & Puhelin → Paikallinen AI ladataksesi ilmaisen Qwen3 0.6B -mallin tai tuodaksesi .litertlm-tiedoston.",
+                                        )
+                                        deliverAnswer(missingMsg, localBadgeName, spoken, thinking = null, steps = emptyList(), inAssist = inAssist, sourcePrompt = text)
+                                        handledLocally = true
+                                    }
                                 } else {
-                                    val reply = localLlm.respond(
+                                    val outcome = localLlm.respondRouted(
                                         ask = Ask(
                                             history = history,
                                             text = effectiveText,
@@ -1469,26 +1501,48 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                                         useGpu = currentSettings.localUseGpu,
                                         autoUnloadMinutes = currentSettings.localAutoUnloadMinutes,
                                         tools = actions,
+                                        allowCloudEscalation = tryLocalFirstRouter,
+                                        toolFocused = useLocalForSmartOrbiTools,
                                     )
-                                    _uiState.update {
-                                        it.copy(
-                                            sessionRequests = it.sessionRequests + 1,
-                                            sessionTokens = it.sessionTokens + reply.usage.totalTokens,
-                                            notes = noteStore.all(),
+                                    if (outcome.escalateToCloud && tryLocalFirstRouter) {
+                                        val cloudLabel = Models.shortLabel(currentSettings.model)
+                                        pushStep(
+                                            lang.t(
+                                                "Escalating to $cloudLabel…",
+                                                "Siirretään mallille $cloudLabel…",
+                                            )
                                         )
+                                        handledLocally = false
+                                    } else {
+                                        val reply = outcome.reply
+                                        _uiState.update {
+                                            it.copy(
+                                                sessionRequests = it.sessionRequests + 1,
+                                                sessionTokens = it.sessionTokens + reply.usage.totalTokens,
+                                                notes = noteStore.all(),
+                                            )
+                                        }
+                                        val badge = if (useLocalForSmartOrbiTools) {
+                                            "OrbiTools Smart · ${Models.shortLabel(chosenLocalId)}"
+                                        } else {
+                                            Models.badgeLabel(chosenLocalId)
+                                        }
+                                        deliverAnswer(
+                                            reply = reply.text,
+                                            modelLabel = badge,
+                                            spoken = spoken,
+                                            thinking = reply.thinking,
+                                            steps = recordedSteps.toList(),
+                                            inAssist = inAssist,
+                                            sourcePrompt = text,
+                                        )
+                                        handledLocally = true
                                     }
-                                    deliverAnswer(
-                                        reply = reply.text,
-                                        modelLabel = Models.badgeLabel(chosenLocalId),
-                                        spoken = spoken,
-                                        thinking = reply.thinking,
-                                        steps = recordedSteps.toList(),
-                                        inAssist = inAssist,
-                                        sourcePrompt = text,
-                                    )
                                 }
                             }
-                        } else {
+                        }
+
+                        if (!handledLocally) {
                             val targetProvider: Provider? = when {
                                 forceAi && (currentSettings.provider == Provider.ORBI_TOOLS || currentSettings.provider == Provider.LOCAL) ->
                                     firstConfiguredAiProvider()
@@ -1509,8 +1563,8 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                                     )
                                 } else {
                                     lang.t(
-                                        "OrbiTools runs local phone commands only (no AI quota).\nTry: \"volume 30 and pause music\", \"mute in 10 minutes\", \"100 km to miles\", \"20% off 85\", \"flashlight on\", \"clipboard\", \"open wifi settings\", \"flip a coin\", \"roll d20\", \"timer 5 minutes\", \"alarm 07:30\", \"battery\", \"remember ...\", or \"open Spotify\".\nTip: You can also enable free On-Device Local AI in Settings → AI & Phone.",
-                                        "OrbiTools käyttää vain paikallisia työkaluja (ei AI-kiintiötä).\nKokeile: \"äänenvoimakkuus 30 ja tauko\", \"mykistä 10 minuutin päästä\", \"100 km maileiksi\", \"20% alennusta 85\", \"taskulamppu päälle\", \"leikepöytä\", \"avaa wifi asetukset\", \"heitä kolikkoa\", \"heitä noppaa\", \"ajastin 5 min\", \"herätys 07:30\", \"akku\" tai \"avaa Spotify\".\nVinkki: Voit myös ottaa ilmaisen paikallisen AI:n käyttöön Asetukset → AI & Puhelin -välilehdellä.",
+                                        "OrbiTools runs instant rule-based phone commands only (0 MB AI RAM).\nTry: \"volume 30 and pause music\", \"mute in 10 minutes\", \"100 km to miles\", \"flashlight on\", \"type hello\", \"paste\", \"timer 5 minutes\", \"alarm 07:30\", \"battery\", or \"open Spotify\".\nTip: Switch to OrbiTools Smart in the model picker to power OrbiTools with free on-device Local AI.",
+                                        "OrbiTools käyttää vain välittömiä puhelinkomentoja (0 Mt AI-muistia).\nKokeile: \"äänenvoimakkuus 30 ja tauko\", \"mykistä 10 minuutin päästä\", \"100 km maileiksi\", \"taskulamppu päälle\", \"liitä\", \"ajastin 5 min\", \"herätys 07:30\", \"akku\" tai \"avaa Spotify\".\nVinkki: Valitse mallivalikosta OrbiTools Smart käyttääksesi ilmaista paikallista AI:ta OrbiToolsin tukena.",
                                     )
                                 }
                                 deliverAnswer(hint, "OrbiTools", spoken, thinking = null, steps = emptyList(), inAssist = inAssist, sourcePrompt = text)

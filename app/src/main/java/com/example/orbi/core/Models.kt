@@ -54,6 +54,7 @@ data class ModelInfo(
 
 object Models {
     const val ORBI_TOOLS_ID = "orbi-tools"
+    const val ORBI_TOOLS_SMART_ID = "orbi-tools-smart"
 
     const val LOCAL_IMPORTED_ID = "local-imported"
 
@@ -107,9 +108,18 @@ object Models {
             id = ORBI_TOOLS_ID,
             label = "OrbiTools",
             provider = Provider.ORBI_TOOLS,
-            hintEn = "100% local phone tools only — chains, delayed actions, math, units, flashlight, zero quota.",
-            hintFi = "Vain paikalliset työkalut — ketjutukset, ajastukset, laskin, yksiköt, taskulamppu, ei kiintiöitä.",
-            tierTag = "OFFLINE · FREE",
+            hintEn = "Instant rule-based phone tools only — chains, timers, math, flashlight. 0 MB AI RAM, zero quota.",
+            hintFi = "Vain välittömät puhelintyökalut — ketjutukset, ajastimet, laskin, taskulamppu. 0 Mt AI-muistia, ei kiintiöitä.",
+            tierTag = "INSTANT · 0 RAM",
+            isFree = true,
+        ),
+        ModelInfo(
+            id = ORBI_TOOLS_SMART_ID,
+            label = "OrbiTools Smart",
+            provider = Provider.ORBI_TOOLS,
+            hintEn = "OrbiTools powered by your on-device Local AI — understands natural commands, runs phone tools, and answers offline.",
+            hintFi = "Paikallisen AI:n tehostama OrbiTools — ymmärtää luonnollisia komentoja, ohjaa työkaluja ja vastaa offline-tilassa.",
+            tierTag = "LOCAL AI · OFFLINE",
             isFree = true,
         ),
     )
@@ -273,9 +283,11 @@ object Models {
     )
 
     fun resolve(p: Provider, id: String?): String {
-        if (p == Provider.ORBI_TOOLS) return ORBI_TOOLS_ID
         val clean = id?.trim()?.substringAfter("models/").orEmpty()
         if (clean.isEmpty()) return default(p)
+        if (p == Provider.ORBI_TOOLS) {
+            return if (clean == ORBI_TOOLS_SMART_ID) ORBI_TOOLS_SMART_ID else ORBI_TOOLS_ID
+        }
         if (p == Provider.LOCAL) {
             return if (LOCAL.any { it.id == clean }) clean else default(Provider.LOCAL)
         }
@@ -303,7 +315,7 @@ object Models {
         val found = ALL.firstOrNull { it.id == clean }
         if (found != null) {
             return when (found.provider) {
-                Provider.ORBI_TOOLS -> "OrbiTools"
+                Provider.ORBI_TOOLS -> found.label
                 Provider.LOCAL -> "${found.label} · Local"
                 Provider.GEMINI -> found.label
                 Provider.OPENROUTER -> "${found.label} · OR"
