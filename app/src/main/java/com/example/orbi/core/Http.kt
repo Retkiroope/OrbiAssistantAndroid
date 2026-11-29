@@ -39,4 +39,17 @@ object OkHttpPost : HttpPost {
             return response.code to responseText
         }
     }
+
+    fun postForm(url: String, fields: Map<String, String>): Pair<Int, String> {
+        val formBuilder = okhttp3.FormBody.Builder()
+        fields.forEach { (k, v) -> formBuilder.add(k, v) }
+        val request = Request.Builder()
+            .url(url)
+            .post(formBuilder.build())
+            .build()
+        client.newCall(request).execute().use { response ->
+            val responseText = response.body?.string().orEmpty()
+            return response.code to responseText
+        }
+    }
 }

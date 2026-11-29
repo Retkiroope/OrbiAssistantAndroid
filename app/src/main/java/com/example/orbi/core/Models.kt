@@ -15,11 +15,29 @@ enum class Provider(val id: String, val maker: String, val displayName: String) 
     GEMINI("gemini", "Google", "Gemini"),
     OPENROUTER("openrouter", "OpenRouter", "OpenRouter"),
     CLAUDE("claude", "Anthropic", "Claude"),
+    LOCAL("local", "On-Device", "Local AI"),
     ORBI_TOOLS("orbi_tools", "Orbi", "OrbiTools");
 
     companion object {
         fun of(id: String?): Provider = entries.firstOrNull { it.id == id } ?: GEMINI
     }
+}
+
+data class LocalModelSpec(
+    val id: String,
+    val label: String,
+    val fileName: String,
+    val repo: String,
+    val approxSizeMb: Int,
+    val minExpectedBytes: Long,
+    val tierTag: String,
+    val hintEn: String,
+    val hintFi: String,
+) {
+    val downloadUrl: String
+        get() = "https://huggingface.co/$repo/resolve/main/$fileName"
+
+    fun hint(lang: Lang): String = lang.t(hintEn, hintFi)
 }
 
 data class ModelInfo(
@@ -36,6 +54,53 @@ data class ModelInfo(
 
 object Models {
     const val ORBI_TOOLS_ID = "orbi-tools"
+
+    const val LOCAL_IMPORTED_ID = "local-imported"
+
+    val LOCAL_SPECS: List<LocalModelSpec> = listOf(
+        LocalModelSpec(
+            id = "qwen3-0.6b",
+            label = "Qwen3 0.6B",
+            fileName = "Qwen3-0.6B.litertlm",
+            repo = "litert-community/Qwen3-0.6B",
+            approxSizeMb = 610,
+            minExpectedBytes = 150L * 1024L * 1024L,
+            tierTag = "FAST · 0.6 GB",
+            hintEn = "Compact & fast offline model (CPU/GPU). Best for quick commands, low RAM, and 1-tap download.",
+            hintFi = "Kevyt ja nopea offline-malli (CPU/GPU). Paras pikakomentoihin, pieneen RAM-käyttöön ja 1-napautuksen lataukseen.",
+        ),
+        LocalModelSpec(
+            id = "gemma-4-e2b",
+            label = "Gemma 4 E2B",
+            fileName = "gemma-4-E2B-it.litertlm",
+            repo = "litert-community/gemma-4-E2B-it-litert-lm",
+            approxSizeMb = 2600,
+            minExpectedBytes = 900L * 1024L * 1024L,
+            tierTag = "SMART · 2.6 GB",
+            hintEn = "Smarter multilingual offline model (CPU/GPU). Recommended for phones with 8 GB+ RAM.",
+            hintFi = "Älykkäämpi monikielinen offline-malli (CPU/GPU). Suositellaan puhelimille, joissa on 8 Gt+ RAM.",
+        ),
+    )
+
+    val LOCAL: List<ModelInfo> = LOCAL_SPECS.map { spec ->
+        ModelInfo(
+            id = spec.id,
+            label = spec.label,
+            provider = Provider.LOCAL,
+            hintEn = spec.hintEn,
+            hintFi = spec.hintFi,
+            tierTag = spec.tierTag,
+            isFree = true,
+        )
+    } + ModelInfo(
+        id = LOCAL_IMPORTED_ID,
+        label = "Custom .litertlm",
+        provider = Provider.LOCAL,
+        hintEn = "Any .litertlm model file imported from your phone storage.",
+        hintFi = "Mikä tahansa puhelimen tallennustilasta tuotu .litertlm-mallitiedosto.",
+        tierTag = "IMPORTED",
+        isFree = true,
+    )
 
     val ORBI_TOOLS: List<ModelInfo> = listOf(
         ModelInfo(
@@ -184,11 +249,14 @@ object Models {
         ),
     )
 
-    val ALL: List<ModelInfo> = ORBI_TOOLS + GEMINI + OPENROUTER + CLAUDE
+    val ALL: List<ModelInfo> = ORBI_TOOLS + LOCAL + GEMINI + OPENROUTER + CLAUDE
+
+    fun localSpec(id: String): LocalModelSpec? = LOCAL_SPECS.firstOrNull { it.id == id }
 
     fun forProvider(p: Provider, freeOnly: Boolean = false): List<ModelInfo> {
         val list = when (p) {
             Provider.ORBI_TOOLS -> ORBI_TOOLS
+            Provider.LOCAL -> LOCAL
             Provider.GEMINI -> GEMINI
             Provider.OPENROUTER -> OPENROUTER
             Provider.CLAUDE -> CLAUDE
@@ -208,13 +276,16 @@ object Models {
         if (p == Provider.ORBI_TOOLS) return ORBI_TOOLS_ID
         val clean = id?.trim()?.substringAfter("models/").orEmpty()
         if (clean.isEmpty()) return default(p)
+        if (p == Provider.LOCAL) {
+            return if (LOCAL.any { it.id == clean }) clean else default(Provider.LOCAL)
+        }
         if (p == Provider.GEMINI && (clean.startsWith("gemini-2.") || clean.startsWith("gemma-"))) {
             return default(Provider.GEMINI)
         }
         if (p == Provider.OPENROUTER && clean in RETIRED_OPENROUTER_IDS) {
             return default(Provider.OPENROUTER)
         }
-        if (p == Provider.CLAUDE && clean.contains("-4-")) return default(Provider.CLAUDE)
+        if (p == Provider.CLAUDE && clean.contains("-4-") && !clean.contains("@")) return default(Provider.CLAUDE)
         return clean
     }
 
@@ -233,6 +304,7 @@ object Models {
         if (found != null) {
             return when (found.provider) {
                 Provider.ORBI_TOOLS -> "OrbiTools"
+                Provider.LOCAL -> "${found.label} · Local"
                 Provider.GEMINI -> found.label
                 Provider.OPENROUTER -> "${found.label} · OR"
                 Provider.CLAUDE -> "${found.label} · Claude"
@@ -274,10 +346,20 @@ data class Chat(
     val turns: List<Turn>,
 )
 
+data class TokenUsage(
+    val inputTokens: Int = 0,
+    val outputTokens: Int = 0,
+    val cachedInputTokens: Int = 0,
+    val cacheWriteTokens: Int = 0,
+) {
+    val totalTokens: Int get() = inputTokens + outputTokens
+}
+
 data class Reply(
     val text: String,
     val model: String,
     val thinking: String? = null,
+    val usage: TokenUsage = TokenUsage(),
 )
 
 class BrainError(message: String) : RuntimeException(message)

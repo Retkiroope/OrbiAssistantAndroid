@@ -3,27 +3,35 @@ package com.example.orbi.core
 import org.json.JSONArray
 import org.json.JSONObject
 
+data class VertexConfig(
+    val serviceAccountJson: String,
+    val region: String = "global",
+)
+
 /**
  * Lightweight OkHttp REST implementation of the Anthropic Messages API (/v1/messages)
- * with prompt caching, smart busy-wait retry on 429/529/500/503, thinking capture,
- * and multi-turn phone tool calling.
+ * and Google Cloud Vertex AI Anthropic rawPredict endpoint, with prompt caching,
+ * smart busy-wait retry on 429/529/500/503, thinking capture, exact token usage
+ * accounting, and multi-turn phone tool calling.
  */
 class ClaudeBrain(
     private val apiKey: String,
     override val model: String,
     private val tools: ToolRunner,
+    private val vertex: VertexConfig? = null,
     private val http: HttpPost = OkHttpPost,
     private val sleep: (Long) -> Unit = { Thread.sleep(it) },
 ) : Brain {
     override val provider: Provider = Provider.CLAUDE
 
     override fun respond(ask: Ask): Reply {
+        val useVertex = vertex != null && vertex.serviceAccountJson.isNotBlank()
         val key = apiKey.trim()
-        if (key.isEmpty()) {
+        if (!useVertex && key.isEmpty()) {
             throw BrainError(
                 ask.lang.t(
-                    "No Claude API key yet. Add it in Settings (console.anthropic.com).",
-                    "Claude API -avainta ei ole vielä. Lisää se Asetuksissa (console.anthropic.com).",
+                    "No Claude key or Vertex AI credentials yet. Add one in Settings → Keys.",
+                    "Claude-avainta tai Vertex AI -tunnuksia ei ole vielä. Lisää Asetukset → Avaimet.",
                 )
             )
         }
@@ -138,10 +146,18 @@ class ClaudeBrain(
 
         var usedModel = model
         val collectedThinking = mutableListOf<String>()
+        var totalInputTokens = 0
+        var totalOutputTokens = 0
+        var totalCacheReadTokens = 0
+        var totalCacheWriteTokens = 0
 
         repeat(Brain.MAX_ROUNDS) {
             val requestBody = JSONObject().apply {
-                put("model", model)
+                if (useVertex) {
+                    put("anthropic_version", VERTEX_ANTHROPIC_VERSION)
+                } else {
+                    put("model", model)
+                }
                 put("max_tokens", if (ask.spoken) 2048 else 4096)
                 put(
                     "system",
@@ -157,7 +173,14 @@ class ClaudeBrain(
                 put("messages", messages)
             }.toString()
 
-            val json = postWithRetry(key, requestBody, ask)
+            val json = postWithRetry(key, useVertex, requestBody, ask)
+
+            json.optJSONObject("usage")?.let { u ->
+                totalInputTokens += u.optInt("input_tokens", 0)
+                totalOutputTokens += u.optInt("output_tokens", 0)
+                totalCacheReadTokens += u.optInt("cache_read_input_tokens", 0)
+                totalCacheWriteTokens += u.optInt("cache_creation_input_tokens", 0)
+            }
 
             json.optString("model").takeIf { it.isNotBlank() }?.let { usedModel = it }
             val stopReason = json.optString("stop_reason")
@@ -190,6 +213,12 @@ class ClaudeBrain(
                     text = texts.joinToString("\n"),
                     model = usedModel,
                     thinking = collectedThinking.joinToString("\n\n").ifBlank { null },
+                    usage = TokenUsage(
+                        inputTokens = totalInputTokens,
+                        outputTokens = totalOutputTokens,
+                        cachedInputTokens = totalCacheReadTokens,
+                        cacheWriteTokens = totalCacheWriteTokens,
+                    ),
                 )
             }
 
@@ -223,27 +252,45 @@ class ClaudeBrain(
         )
     }
 
-    private fun postWithRetry(key: String, requestBody: String, ask: Ask): JSONObject {
+    private fun postWithRetry(
+        key: String,
+        useVertex: Boolean,
+        requestBody: String,
+        ask: Ask,
+    ): JSONObject {
         val lang = ask.lang
         val maxRetries = RETRY_WAITS_SEC.size
         var lastErr = ""
 
         for (attempt in 0..maxRetries) {
-            val (code, rawBody) = try {
-                http.post(
-                    API,
-                    mapOf(
-                        "Content-Type" to "application/json",
-                        "x-api-key" to key,
-                        "anthropic-version" to ANTHROPIC_VERSION,
-                    ),
-                    requestBody,
+            val (url, headers) = if (useVertex) {
+                val cfg = vertex!!
+                val access = VertexAuth.getAccessToken(cfg.serviceAccountJson, lang)
+                val endpoint = try {
+                    VertexAuth.claudeRawPredictUrl(access.projectId, cfg.region, model)
+                } catch (e: IllegalArgumentException) {
+                    throw BrainError(e.message ?: lang.t("Invalid Vertex AI model or project.", "Virheellinen Vertex AI -malli tai projekti."))
+                }
+                endpoint to mapOf(
+                    "Content-Type" to "application/json",
+                    "Authorization" to "Bearer ${access.token}",
                 )
+            } else {
+                API to mapOf(
+                    "Content-Type" to "application/json",
+                    "x-api-key" to key,
+                    "anthropic-version" to ANTHROPIC_VERSION,
+                )
+            }
+
+            val (code, rawBody) = try {
+                http.post(url, headers, requestBody)
             } catch (e: Exception) {
+                val targetName = if (useVertex) "Vertex AI Claude" else "Claude"
                 throw BrainError(
                     lang.t(
-                        "Network error contacting Claude: ${e.message}",
-                        "Verkkovirhe Claude-yhteydessä: ${e.message}",
+                        "Network error contacting $targetName: ${e.message}",
+                        "Verkkovirhe ($targetName): ${e.message}",
                     )
                 )
             }
@@ -251,30 +298,55 @@ class ClaudeBrain(
             val json = runCatching { JSONObject(rawBody) }.getOrNull()
             if (code in 200..299 && json != null) return json
 
-            val errMsg = json?.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() } ?: "HTTP $code"
-            lastErr = when (code) {
-                401 -> lang.t(
-                    "Claude API key was not accepted. Check it in Settings.",
-                    "Claude API -avainta ei hyväksytty. Tarkista se Asetuksissa.",
-                )
-                429 -> lang.t(
-                    "Claude API rate limit reached. Try again shortly.",
-                    "Claude API -raja täynnä. Yritä hetken päästä.",
-                )
-                529 -> lang.t(
-                    "Claude servers are overloaded (529). Try again shortly.",
-                    "Clauden palvelimet ovat ruuhkaisia (529). Yritä hetken päästä.",
-                )
-                else -> "Claude API $code: $errMsg"
+            val errObj = json?.optJSONObject("error")
+                ?: runCatching { JSONArray(rawBody).optJSONObject(0)?.optJSONObject("error") }.getOrNull()
+            val errMsg = errObj?.optString("message")?.takeIf { it.isNotBlank() } ?: "HTTP $code"
+            if (useVertex && code == 401 && attempt == 0) {
+                VertexAuth.clearTokenCache()
+                continue
+            }
+            lastErr = if (useVertex) {
+                when (code) {
+                    401, 403 -> lang.t(
+                        "Vertex AI denied access ($code): $errMsg. Ensure the Service Account has the Vertex AI User role and Claude is enabled in Model Garden.",
+                        "Vertex AI esti pääsyn ($code): $errMsg. Varmista Vertex AI User -rooli ja että Claude on otettu käyttöön Model Gardenissa.",
+                    )
+                    404 -> lang.t(
+                        "Model \"$model\" not found in Vertex region \"${vertex?.region ?: "global"}\" (404). Try region \"global\" or check Model Garden model ID.",
+                        "Mallia \"$model\" ei löytynyt Vertex-alueelta \"${vertex?.region ?: "global"}\" (404). Kokeile aluetta \"global\" tai tarkista mallitunnus.",
+                    )
+                    429 -> lang.t(
+                        "Vertex AI quota limit (429): $errMsg. Try switching Vertex region (global / us-east5 / europe-west1) or check IAM → Quotas for aiplatform.googleapis.com.",
+                        "Vertex AI -kiintiöraja (429): $errMsg. Kokeile vaihtaa Vertex-aluetta (global / us-east5 / europe-west1) tai tarkista IAM → Quotas (aiplatform.googleapis.com).",
+                    )
+                    else -> "Vertex AI Claude $code: $errMsg"
+                }
+            } else {
+                when (code) {
+                    401 -> lang.t(
+                        "Claude API key was not accepted. Check it in Settings.",
+                        "Claude API -avainta ei hyväksytty. Tarkista se Asetuksissa.",
+                    )
+                    429 -> lang.t(
+                        "Claude API rate limit reached. Try again shortly.",
+                        "Claude API -raja täynnä. Yritä hetken päästä.",
+                    )
+                    529 -> lang.t(
+                        "Claude servers are overloaded (529). Try again shortly.",
+                        "Clauden palvelimet ovat ruuhkaisia (529). Yritä hetken päästä.",
+                    )
+                    else -> "Claude API $code: $errMsg"
+                }
             }
 
             if (code in RETRYABLE_CODES && attempt < maxRetries) {
                 val waitSec = RETRY_WAITS_SEC[attempt]
+                val label = if (useVertex) "Vertex Claude" else "Claude"
                 for (remaining in waitSec downTo 1) {
                     ask.onStep(
                         lang.t(
-                            "Claude busy ($code) — retrying in ${remaining}s (${attempt + 1}/$maxRetries)…",
-                            "Claude ruuhkainen ($code) — yritetään uudelleen ${remaining} s (${attempt + 1}/$maxRetries)…",
+                            "$label busy ($code) — retrying in ${remaining}s (${attempt + 1}/$maxRetries)…",
+                            "$label ruuhkainen ($code) — yritetään uudelleen ${remaining} s (${attempt + 1}/$maxRetries)…",
                         )
                     )
                     sleep(1000L)
@@ -291,6 +363,7 @@ class ClaudeBrain(
         val RETRYABLE_CODES = setOf(429, 500, 503, 529)
         const val API = "https://api.anthropic.com/v1/messages"
         const val ANTHROPIC_VERSION = "2023-06-01"
+        const val VERTEX_ANTHROPIC_VERSION = "vertex-2023-10-16"
 
         fun toolDefinitions(): JSONArray = JSONArray().apply {
             for (t in PhoneTools.ALL) {

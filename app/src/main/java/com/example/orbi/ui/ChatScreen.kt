@@ -34,6 +34,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -119,6 +120,7 @@ fun ChatScreen(
     onRemoveQueuedPrompt: (String) -> Unit,
     onSendDraft: () -> Unit,
     onQuickCommand: (String) -> Unit,
+    onAskAiInstead: (String) -> Unit,
     onNewChat: () -> Unit,
     onStop: () -> Unit,
     onTalkStart: () -> Unit,
@@ -380,11 +382,20 @@ fun ChatScreen(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    items(state.turns, key = { it.id }) { turn ->
+                    itemsIndexed(state.turns, key = { _, t -> t.id }) { idx, turn ->
+                        val precedingPrompt = if (turn.role == "assistant" &&
+                            (turn.model.orEmpty().contains("OrbiTools", ignoreCase = true) ||
+                                turn.model.orEmpty().contains("Local", ignoreCase = true))
+                        ) {
+                            state.turns.take(idx).lastOrNull { it.role == "user" }?.text?.takeIf { it.isNotBlank() }
+                        } else null
                         MessageBubble(
                             turn = turn,
                             lang = lang,
                             onSpeak = { onSpeakTurn(turn.text) },
+                            askAiPrompt = precedingPrompt,
+                            onAskAiInstead = onAskAiInstead,
+                            turnIndex = idx,
                         )
                     }
                 }
@@ -618,6 +629,9 @@ private fun MessageBubble(
     turn: Turn,
     lang: Lang,
     onSpeak: () -> Unit,
+    askAiPrompt: String? = null,
+    onAskAiInstead: ((String) -> Unit)? = null,
+    turnIndex: Int = 0,
 ) {
     val ext = OrbiThemeTokens.extended
     val clipboard = LocalClipboardManager.current
@@ -717,6 +731,7 @@ private fun MessageBubble(
             ) {
                 val modelText = turn.model.orEmpty()
                 val badgeColor = when {
+                    modelText.contains("Local", ignoreCase = true) -> ext.thinking
                     modelText.contains("Claude", ignoreCase = true) -> ext.claudeAccent
                     modelText.contains("DeepSeek", ignoreCase = true) ||
                         modelText.contains("Mistral", ignoreCase = true) ||
@@ -756,6 +771,36 @@ private fun MessageBubble(
                         tint = MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(15.dp),
                     )
+                }
+                if (!askAiPrompt.isNullOrBlank() && onAskAiInstead != null) {
+                    Spacer(Modifier.width(4.dp))
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.85f))
+                            .border(
+                                1.dp,
+                                MaterialTheme.colorScheme.primary.copy(alpha = 0.55f),
+                                RoundedCornerShape(10.dp),
+                            )
+                            .clickable { onAskAiInstead(askAiPrompt) }
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                            .testTag("ask_ai_instead_button_$turnIndex"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(4.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.AutoAwesome,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(13.dp),
+                        )
+                        Text(
+                            text = lang.t("Ask AI", "Kysy AI:lta"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
                 }
             }
         }

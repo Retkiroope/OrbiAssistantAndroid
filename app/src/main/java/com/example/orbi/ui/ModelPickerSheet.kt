@@ -67,9 +67,9 @@ fun ModelPickerSheet(
     val lang = state.lang
     val ext = OrbiThemeTokens.extended
     val availableProviders = if (state.settings.freeOnly) {
-        listOf(Provider.ORBI_TOOLS, Provider.GEMINI, Provider.OPENROUTER)
+        listOf(Provider.ORBI_TOOLS, Provider.LOCAL, Provider.GEMINI, Provider.OPENROUTER)
     } else {
-        listOf(Provider.ORBI_TOOLS, Provider.GEMINI, Provider.OPENROUTER, Provider.CLAUDE)
+        listOf(Provider.ORBI_TOOLS, Provider.LOCAL, Provider.GEMINI, Provider.OPENROUTER, Provider.CLAUDE)
     }
     var selectedTab by remember {
         mutableStateOf(
@@ -173,9 +173,10 @@ fun ModelPickerSheet(
                     val accent = providerAccent(provider)
                     val ready = when (provider) {
                         Provider.ORBI_TOOLS -> true
+                        Provider.LOCAL -> state.settings.localAiEnabled && state.localLlm.hasAnyModel
                         Provider.GEMINI -> if (state.settings.freeOnly) state.hasGeminiKey1 else (state.hasGeminiKey2 || state.hasGeminiKey1)
                         Provider.OPENROUTER -> state.hasOpenRouterKey
-                        Provider.CLAUDE -> state.hasClaudeKey
+                        Provider.CLAUDE -> state.hasClaudeKey || state.hasVertexAccount
                     }
                     Box(
                         modifier = Modifier
@@ -215,9 +216,10 @@ fun ModelPickerSheet(
 
             val providerHasKey = when (selectedTab) {
                 Provider.ORBI_TOOLS -> true
+                Provider.LOCAL -> state.settings.localAiEnabled && state.localLlm.hasAnyModel
                 Provider.GEMINI -> if (state.settings.freeOnly) state.hasGeminiKey1 else (state.hasGeminiKey2 || state.hasGeminiKey1)
                 Provider.OPENROUTER -> state.hasOpenRouterKey
-                Provider.CLAUDE -> state.hasClaudeKey
+                Provider.CLAUDE -> state.hasClaudeKey || state.hasVertexAccount
             }
 
             if (!providerHasKey) {
@@ -243,6 +245,17 @@ fun ModelPickerSheet(
                     Spacer(Modifier.width(10.dp))
                     Text(
                         text = when (selectedTab) {
+                            Provider.LOCAL -> if (!state.localLlm.hasAnyModel) {
+                                lang.t(
+                                    "No offline model downloaded yet — tap to download free Qwen3 0.6B in Settings → AI & Phone",
+                                    "Offline-mallia ei ole vielä ladattu — napauta ladataksesi ilmainen Qwen3 0.6B Asetukset → AI & Puhelin -sivulla",
+                                )
+                            } else {
+                                lang.t(
+                                    "Local AI is switched OFF (0 MB RAM) — tap a model below to enable or manage in Settings",
+                                    "Paikallinen AI on POIS päältä (0 Mt RAM) — valitse malli alta kytkeäksesi päälle tai hallitse Asetuksissa",
+                                )
+                            }
                             Provider.GEMINI -> if (state.settings.freeOnly) {
                                 lang.t(
                                     "No Gemini Key 1 (Free) yet — tap to add in Settings (aistudio.google.com)",
@@ -259,14 +272,35 @@ fun ModelPickerSheet(
                                 "Ei OpenRouter-avainta — lisää ilmainen avain Asetuksissa (openrouter.ai)",
                             )
                             else -> lang.t(
-                                "No Claude API key yet — tap to add in Settings",
-                                "Ei Claude API -avainta — lisää Asetuksissa",
+                                "No Claude key or Vertex AI account yet — tap to set up in Settings → Keys",
+                                "Ei Claude-avainta tai Vertex AI -tiliä — lisää Asetukset → Avaimet",
                             )
                         },
                         style = MaterialTheme.typography.bodySmall,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                 }
+            } else if (selectedTab == Provider.LOCAL) {
+                val ramStatus = if (state.localLlm.isLoaded) {
+                    lang.t(
+                        "On-device · Loaded in RAM (${state.localLlm.loadedBackend ?: "CPU"}) · Auto-unloads when idle",
+                        "Laitteella · Muistissa (${state.localLlm.loadedBackend ?: "CPU"}) · Vapauttaa muistin automaattisesti",
+                    )
+                } else {
+                    lang.t(
+                        "On-device · Standby (0 MB RAM until you send a message)",
+                        "Laitteella · Valmiustila (0 Mt RAM kunnes lähetät viestin)",
+                    )
+                }
+                Text(
+                    text = ramStatus,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = ext.thinking,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(ext.thinkingContainer)
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                )
             } else if (selectedTab == Provider.GEMINI) {
                 val activeKeyBadge = if (state.settings.freeOnly) {
                     lang.t("Active: Gemini Key 1 (Free models)", "Käytössä: Gemini-avain 1 (Ilmaiset mallit)")
@@ -285,6 +319,27 @@ fun ModelPickerSheet(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f))
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                )
+            } else if (selectedTab == Provider.CLAUDE) {
+                val claudeRouteBadge = if (state.isClaudeUsingVertex) {
+                    lang.t(
+                        "Active: Vertex AI · Google Ultra credits (${state.settings.vertexRegion})",
+                        "Käytössä: Vertex AI · Google Ultra -krediitit (${state.settings.vertexRegion})",
+                    )
+                } else {
+                    lang.t(
+                        "Active: Anthropic Direct API (separate from Claude Pro)",
+                        "Käytössä: Anthropic suora API (erillinen Claude Pro -tilauksesta)",
+                    )
+                }
+                Text(
+                    text = claudeRouteBadge,
+                    style = MaterialTheme.typography.labelSmall,
+                    color = OrbiThemeTokens.extended.claudeAccent,
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(8.dp))
+                        .background(OrbiThemeTokens.extended.claudeAccent.copy(alpha = 0.14f))
                         .padding(horizontal = 10.dp, vertical = 5.dp),
                 )
             }
@@ -325,8 +380,17 @@ fun ModelPickerSheet(
                                 style = MaterialTheme.typography.titleMedium,
                                 color = MaterialTheme.colorScheme.onSurface,
                             )
+                            val pillText = if (selectedTab == Provider.LOCAL) {
+                                if (state.localLlm.isDownloaded(m.id)) {
+                                    lang.t("READY", "VALMIS")
+                                } else {
+                                    m.tierTag
+                                }
+                            } else {
+                                m.tierTag
+                            }
                             Text(
-                                text = m.tierTag,
+                                text = pillText,
                                 style = MaterialTheme.typography.labelSmall,
                                 color = accent,
                                 modifier = Modifier
@@ -451,7 +515,7 @@ fun ModelPickerSheet(
                 }
             }
 
-            if (selectedTab != Provider.ORBI_TOOLS) {
+            if (selectedTab != Provider.ORBI_TOOLS && selectedTab != Provider.LOCAL) {
                 Spacer(Modifier.height(4.dp))
                 Text(
                     text = lang.t("CUSTOM MODEL ID (OPTIONAL)", "OMA MALLITUNNUS (VALINNAINEN)"),
@@ -512,6 +576,7 @@ fun ModelPickerSheet(
 @Composable
 internal fun providerAccent(provider: Provider) = when (provider) {
     Provider.ORBI_TOOLS -> MaterialTheme.colorScheme.secondary
+    Provider.LOCAL -> OrbiThemeTokens.extended.thinking
     Provider.GEMINI -> MaterialTheme.colorScheme.primary
     Provider.OPENROUTER -> OrbiThemeTokens.extended.speaking
     Provider.CLAUDE -> OrbiThemeTokens.extended.claudeAccent

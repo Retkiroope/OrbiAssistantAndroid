@@ -1,0 +1,772 @@
+package com.example.orbi.platform
+
+import android.content.Context
+import android.net.Uri
+import android.provider.OpenableColumns
+import android.util.Log
+import com.example.orbi.core.Ask
+import com.example.orbi.core.BrainError
+import com.example.orbi.core.Lang
+import com.example.orbi.core.Models
+import com.example.orbi.core.PhoneTools
+import com.example.orbi.core.Reply
+import com.example.orbi.core.TokenUsage
+import com.example.orbi.core.ToolRunner
+import com.google.ai.edge.litertlm.Backend
+import com.google.ai.edge.litertlm.Contents
+import com.google.ai.edge.litertlm.Conversation
+import com.google.ai.edge.litertlm.ConversationConfig
+import com.google.ai.edge.litertlm.Engine
+import com.google.ai.edge.litertlm.EngineConfig
+import com.google.ai.edge.litertlm.SamplerConfig
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.asCoroutineDispatcher
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
+import okhttp3.Call
+import okhttp3.OkHttpClient
+import okhttp3.Request
+import org.json.JSONObject
+import java.io.File
+import java.io.FileOutputStream
+import java.util.concurrent.Executors
+import java.util.concurrent.TimeUnit
+
+data class LocalLlmState(
+    val isLoaded: Boolean = false,
+    val isLoading: Boolean = false,
+    val isGenerating: Boolean = false,
+    val loadedModelId: String? = null,
+    val loadedBackend: String? = null,
+    val downloadedSizes: Map<String, Long> = emptyMap(),
+    val importedFileName: String? = null,
+    val downloadingModelId: String? = null,
+    val downloadProgress: Float = 0f,
+    val downloadedMb: Int = 0,
+    val totalMb: Int = 0,
+    val statusMessage: String? = null,
+    val lastError: String? = null,
+) {
+    fun isDownloaded(modelId: String): Boolean = (downloadedSizes[modelId] ?: 0L) > 0L
+    val hasAnyModel: Boolean get() = downloadedSizes.values.any { it > 0L }
+}
+
+/**
+ * Application-scoped manager for on-device LiteRT-LM (.litertlm) models:
+ * - Strictly owns Engine & Conversation on a single background executor thread.
+ * - Never runs in the background: loads on demand, supports instant unload from RAM,
+ *   and automatically unloads after the configured idle timeout.
+ * - Supports in-app download (into filesDir/local_models), local .litertlm file import,
+ *   GPU acceleration with automatic CPU fallback, and Orbi phone tool execution.
+ */
+class LocalLlmManager(private val appContext: Context) {
+    private val modelsDir = File(appContext.filesDir, "local_models").apply { mkdirs() }
+    private val cacheDir = File(appContext.cacheDir, "litertlm_cache").apply { mkdirs() }
+
+    // Single-thread executor mandated by LiteRT-LM: all initialize/send/cancel/close run here.
+    private val lmExecutor = Executors.newSingleThreadExecutor { r ->
+        Thread(r, "orbi-litertlm").apply { isDaemon = true }
+    }
+    private val lmDispatcher = lmExecutor.asCoroutineDispatcher()
+    private val managerScope = CoroutineScope(lmDispatcher + SupervisorJob())
+    private val downloadScope = CoroutineScope(Dispatchers.IO + SupervisorJob())
+    private val engineMutex = Mutex()
+
+    private var engine: Engine? = null
+    private var activeConversation: Conversation? = null
+    private var loadedPath: String? = null
+    private var loadedGpu: Boolean = false
+    @Volatile private var busyGenerating: Boolean = false
+
+    private var idleUnloadJob: Job? = null
+    private var downloadJob: Job? = null
+    @Volatile private var activeDownloadCall: Call? = null
+
+    private val downloadClient = OkHttpClient.Builder()
+        .connectTimeout(30, TimeUnit.SECONDS)
+        .readTimeout(120, TimeUnit.SECONDS)
+        .followRedirects(true)
+        .followSslRedirects(true)
+        .build()
+
+    private val _state = MutableStateFlow(LocalLlmState())
+    val state: StateFlow<LocalLlmState> = _state.asStateFlow()
+
+    init {
+        refreshDownloadedFiles()
+    }
+
+    fun refreshDownloadedFiles() {
+        val map = mutableMapOf<String, Long>()
+        for (spec in Models.LOCAL_SPECS) {
+            val f = modelFile(spec.id)
+            if (f.exists() && f.length() >= spec.minExpectedBytes) {
+                map[spec.id] = f.length()
+            }
+        }
+        val importedFile = modelFile(Models.LOCAL_IMPORTED_ID)
+        var importedName: String? = null
+        if (importedFile.exists() && importedFile.length() > 10L * 1024L * 1024L) {
+            map[Models.LOCAL_IMPORTED_ID] = importedFile.length()
+            importedName = readImportedLabel() ?: importedFile.name
+        }
+        _state.update { it.copy(downloadedSizes = map, importedFileName = importedName) }
+    }
+
+    fun hasModelFile(modelId: String): Boolean {
+        val f = modelFile(modelId)
+        val spec = Models.localSpec(modelId)
+        val minBytes = spec?.minExpectedBytes ?: (10L * 1024L * 1024L)
+        return f.exists() && f.length() >= minBytes
+    }
+
+    fun firstAvailableModelId(): String? {
+        for (spec in Models.LOCAL_SPECS) {
+            if (hasModelFile(spec.id)) return spec.id
+        }
+        if (hasModelFile(Models.LOCAL_IMPORTED_ID)) return Models.LOCAL_IMPORTED_ID
+        return null
+    }
+
+    private fun modelFile(modelId: String): File {
+        val spec = Models.localSpec(modelId)
+        return if (spec != null) {
+            File(modelsDir, spec.fileName)
+        } else {
+            File(modelsDir, "custom_imported.litertlm")
+        }
+    }
+
+    private fun importedLabelFile(): File = File(modelsDir, "custom_imported.name")
+
+    private fun readImportedLabel(): String? = runCatching {
+        importedLabelFile().takeIf { it.exists() }?.readText()?.trim()?.takeIf { it.isNotEmpty() }
+    }.getOrNull()
+
+    // ---- Model Download / Import / Delete ----
+
+    fun downloadModel(modelId: String, lang: Lang) {
+        val spec = Models.localSpec(modelId) ?: return
+        if (_state.value.downloadingModelId != null) return
+
+        downloadJob?.cancel()
+        downloadJob = downloadScope.launch {
+            val targetFile = modelFile(modelId)
+            val partFile = File(modelsDir, "${spec.fileName}.part")
+            _state.update {
+                it.copy(
+                    downloadingModelId = modelId,
+                    downloadProgress = 0f,
+                    downloadedMb = 0,
+                    totalMb = spec.approxSizeMb,
+                    statusMessage = lang.t("Connecting to Hugging Face…", "Yhdistetään Hugging Faceen…"),
+                    lastError = null,
+                )
+            }
+            try {
+                val request = Request.Builder()
+                    .url(spec.downloadUrl)
+                    .header("User-Agent", "OrbiAndroid/2.0")
+                    .build()
+                val call = downloadClient.newCall(request)
+                activeDownloadCall = call
+
+                call.execute().use { resp ->
+                    if (!resp.isSuccessful) {
+                        val msg = when (resp.code) {
+                            401, 403 -> lang.t(
+                                "${spec.label} requires accepting Google's free license on Hugging Face. Try Qwen3 0.6B (1-tap) or download ${spec.fileName} in your browser and tap Import.",
+                                "${spec.label} vaatii ilmaisen lisenssin hyväksynnän Hugging Facessa. Kokeile Qwen3 0.6B (suora lataus) tai lataa ${spec.fileName} selaimella ja valitse Tuo.",
+                            )
+                            else -> lang.t(
+                                "Download failed (HTTP ${resp.code}). Check connection and retry.",
+                                "Lataus epäonnistui (HTTP ${resp.code}). Tarkista yhteys ja yritä uudelleen.",
+                            )
+                        }
+                        _state.update {
+                            it.copy(
+                                downloadingModelId = null,
+                                downloadProgress = 0f,
+                                statusMessage = null,
+                                lastError = msg,
+                            )
+                        }
+                        return@launch
+                    }
+
+                    val body = resp.body ?: throw IllegalStateException("Empty download body")
+                    val contentLength = body.contentLength()
+                    val expectedTotalBytes = if (contentLength > 0L) contentLength else (spec.approxSizeMb.toLong() * 1024L * 1024L)
+                    val totalMb = (expectedTotalBytes / (1024L * 1024L)).toInt().coerceAtLeast(1)
+
+                    if (partFile.exists()) partFile.delete()
+                    var downloaded = 0L
+                    var lastUiMs = 0L
+
+                    body.byteStream().use { input ->
+                        FileOutputStream(partFile).use { output ->
+                            val buf = ByteArray(64 * 1024)
+                            while (true) {
+                                val n = input.read(buf)
+                                if (n == -1) break
+                                output.write(buf, 0, n)
+                                downloaded += n
+                                val now = System.currentTimeMillis()
+                                if (now - lastUiMs >= 200L) {
+                                    lastUiMs = now
+                                    val frac = (downloaded.toFloat() / expectedTotalBytes.toFloat()).coerceIn(0f, 0.99f)
+                                    val dlMb = (downloaded / (1024L * 1024L)).toInt()
+                                    _state.update {
+                                        it.copy(
+                                            downloadProgress = frac,
+                                            downloadedMb = dlMb,
+                                            totalMb = totalMb,
+                                            statusMessage = lang.t(
+                                                "Downloading ${spec.label}: $dlMb / $totalMb MB",
+                                                "Ladataan ${spec.label}: $dlMb / $totalMb Mt",
+                                            ),
+                                        )
+                                    }
+                                }
+                            }
+                            output.flush()
+                        }
+                    }
+
+                    if (downloaded < spec.minExpectedBytes) {
+                        partFile.delete()
+                        _state.update {
+                            it.copy(
+                                downloadingModelId = null,
+                                downloadProgress = 0f,
+                                statusMessage = null,
+                                lastError = lang.t(
+                                    "Downloaded file was incomplete (${downloaded / (1024 * 1024)} MB). Please retry.",
+                                    "Ladattu tiedosto jäi vajaaksi (${downloaded / (1024 * 1024)} Mt). Yritä uudelleen.",
+                                ),
+                            )
+                        }
+                        return@launch
+                    }
+
+                    if (targetFile.exists()) targetFile.delete()
+                    if (!partFile.renameTo(targetFile)) {
+                        partFile.copyTo(targetFile, overwrite = true)
+                        partFile.delete()
+                    }
+                    refreshDownloadedFiles()
+                    _state.update {
+                        it.copy(
+                            downloadingModelId = null,
+                            downloadProgress = 1f,
+                            statusMessage = lang.t(
+                                "${spec.label} downloaded & ready offline!",
+                                "${spec.label} ladattu ja valmis offline-käyttöön!",
+                            ),
+                            lastError = null,
+                        )
+                    }
+                }
+            } catch (e: CancellationException) {
+                partFile.delete()
+                _state.update {
+                    it.copy(
+                        downloadingModelId = null,
+                        downloadProgress = 0f,
+                        statusMessage = lang.t("Download cancelled.", "Lataus peruutettu."),
+                    )
+                }
+                throw e
+            } catch (e: Exception) {
+                partFile.delete()
+                val msg = if (activeDownloadCall?.isCanceled() == true) {
+                    lang.t("Download cancelled.", "Lataus peruutettu.")
+                } else {
+                    lang.t("Download error: ${e.message}", "Latausvirhe: ${e.message}")
+                }
+                _state.update {
+                    it.copy(
+                        downloadingModelId = null,
+                        downloadProgress = 0f,
+                        statusMessage = null,
+                        lastError = msg,
+                    )
+                }
+            } finally {
+                activeDownloadCall = null
+            }
+        }
+    }
+
+    fun cancelDownload() {
+        runCatching { activeDownloadCall?.cancel() }
+        downloadJob?.cancel()
+        downloadJob = null
+    }
+
+    fun importModelFromUri(uri: Uri, lang: Lang, onImported: (Boolean) -> Unit = {}) {
+        downloadScope.launch {
+            _state.update {
+                it.copy(
+                    statusMessage = lang.t("Importing .litertlm model…", "Tuodaan .litertlm-mallia…"),
+                    lastError = null,
+                )
+            }
+            val displayName = resolveDisplayName(uri) ?: "custom.litertlm"
+            if (!displayName.endsWith(".litertlm", ignoreCase = true)) {
+                _state.update {
+                    it.copy(
+                        statusMessage = null,
+                        lastError = lang.t(
+                            "Please choose a .litertlm file from Hugging Face litert-community.",
+                            "Valitse .litertlm-tiedosto (esim. Hugging Face litert-community).",
+                        ),
+                    )
+                }
+                withContext(Dispatchers.Main) { onImported(false) }
+                return@launch
+            }
+
+            val target = modelFile(Models.LOCAL_IMPORTED_ID)
+            val part = File(modelsDir, "custom_imported.part")
+            try {
+                // Unload if imported model was previously loaded
+                if (_state.value.loadedModelId == Models.LOCAL_IMPORTED_ID) {
+                    unloadBlocking()
+                }
+                val input = appContext.contentResolver.openInputStream(uri)
+                    ?: throw IllegalStateException("Could not open selected file")
+                var copied = 0L
+                input.use { src ->
+                    FileOutputStream(part).use { dst ->
+                        val buf = ByteArray(64 * 1024)
+                        while (true) {
+                            val n = src.read(buf)
+                            if (n == -1) break
+                            dst.write(buf, 0, n)
+                            copied += n
+                        }
+                        dst.flush()
+                    }
+                }
+                if (copied < 10L * 1024L * 1024L) {
+                    part.delete()
+                    throw IllegalStateException("File is too small to be a valid .litertlm model.")
+                }
+                if (target.exists()) target.delete()
+                if (!part.renameTo(target)) {
+                    part.copyTo(target, overwrite = true)
+                    part.delete()
+                }
+                importedLabelFile().writeText(displayName)
+                refreshDownloadedFiles()
+                _state.update {
+                    it.copy(
+                        statusMessage = lang.t("Imported $displayName!", "Tuotiin $displayName!"),
+                        lastError = null,
+                    )
+                }
+                withContext(Dispatchers.Main) { onImported(true) }
+            } catch (e: Exception) {
+                part.delete()
+                _state.update {
+                    it.copy(
+                        statusMessage = null,
+                        lastError = lang.t("Import failed: ${e.message}", "Tuonti epäonnistui: ${e.message}"),
+                    )
+                }
+                withContext(Dispatchers.Main) { onImported(false) }
+            }
+        }
+    }
+
+    fun deleteModel(modelId: String, lang: Lang) {
+        managerScope.launch {
+            engineMutex.withLock {
+                if (_state.value.loadedModelId == modelId) {
+                    releaseLocked()
+                }
+            }
+            val f = modelFile(modelId)
+            runCatching { if (f.exists()) f.delete() }
+            if (modelId == Models.LOCAL_IMPORTED_ID) {
+                runCatching { importedLabelFile().delete() }
+            }
+            refreshDownloadedFiles()
+            _state.update {
+                it.copy(
+                    statusMessage = lang.t("Model removed from storage.", "Malli poistettu tallennustilasta."),
+                    lastError = null,
+                )
+            }
+        }
+    }
+
+    // ---- Engine Lifecycle (Strict Single-Owner, Zero Background Load) ----
+
+    fun unload() {
+        idleUnloadJob?.cancel()
+        idleUnloadJob = null
+        managerScope.launch {
+            engineMutex.withLock {
+                releaseLocked()
+            }
+        }
+    }
+
+    private suspend fun unloadBlocking() {
+        idleUnloadJob?.cancel()
+        idleUnloadJob = null
+        withContext(lmDispatcher) {
+            engineMutex.withLock {
+                releaseLocked()
+            }
+        }
+    }
+
+    fun cancelActiveGeneration() {
+        managerScope.launch {
+            runCatching { activeConversation?.cancelProcess() }
+        }
+    }
+
+    private suspend fun ensureLoadedLocked(
+        modelId: String,
+        useGpu: Boolean,
+        lang: Lang,
+        onStep: (String) -> Unit,
+    ): Engine {
+        val file = modelFile(modelId)
+        if (!hasModelFile(modelId)) {
+            throw BrainError(
+                lang.t(
+                    "Local AI model is not downloaded yet. Open Settings → AI & Phone → On-Device Local AI to download Qwen3 0.6B or import a .litertlm file.",
+                    "Paikallista AI-mallia ei ole vielä ladattu. Avaa Asetukset → AI & Puhelin → Paikallinen AI ladataksesi Qwen3 0.6B -mallin tai tuodaksesi .litertlm-tiedoston.",
+                )
+            )
+        }
+
+        val existing = engine
+        if (existing != null && loadedPath == file.absolutePath && loadedGpu == useGpu) {
+            return existing
+        }
+
+        if (existing != null) {
+            releaseLocked()
+        }
+
+        val label = Models.shortLabel(modelId)
+        onStep(lang.t("Loading $label into RAM…", "Ladataan $label muistiin…"))
+        _state.update { it.copy(isLoading = true, lastError = null) }
+
+        val preferredBackend: Backend = if (useGpu) Backend.GPU() else Backend.CPU()
+        var chosenBackendName = if (useGpu) "GPU" else "CPU"
+
+        val initializedEngine = try {
+            val cfg = EngineConfig(
+                modelPath = file.absolutePath,
+                backend = preferredBackend,
+                cacheDir = cacheDir.absolutePath,
+            )
+            val created = Engine(cfg)
+            created.initialize()
+            created
+        } catch (gpuErr: Throwable) {
+            if (useGpu) {
+                Log.w(TAG, "GPU backend failed; falling back to CPU", gpuErr)
+                onStep(lang.t("GPU unavailable — switching to CPU…", "GPU ei käytettävissä — vaihdetaan CPU:lle…"))
+                chosenBackendName = "CPU"
+                val fallbackCfg = EngineConfig(
+                    modelPath = file.absolutePath,
+                    backend = Backend.CPU(),
+                    cacheDir = cacheDir.absolutePath,
+                )
+                val fallback = Engine(fallbackCfg)
+                try {
+                    fallback.initialize()
+                    fallback
+                } catch (cpuErr: Throwable) {
+                    _state.update {
+                        it.copy(
+                            isLoading = false,
+                            lastError = cpuErr.message ?: cpuErr.toString(),
+                        )
+                    }
+                    throw BrainError(
+                        lang.t(
+                            "Could not load local model: ${cpuErr.message}",
+                            "Paikallisen mallin lataus epäonnistui: ${cpuErr.message}",
+                        )
+                    )
+                }
+            } else {
+                _state.update {
+                    it.copy(
+                        isLoading = false,
+                        lastError = gpuErr.message ?: gpuErr.toString(),
+                    )
+                }
+                throw BrainError(
+                    lang.t(
+                        "Could not load local model: ${gpuErr.message}",
+                        "Paikallisen mallin lataus epäonnistui: ${gpuErr.message}",
+                    )
+                )
+            }
+        }
+
+        // Only assign engine AFTER initialize() succeeded (mandated by LiteRT-LM)
+        engine = initializedEngine
+        loadedPath = file.absolutePath
+        loadedGpu = (chosenBackendName == "GPU")
+        _state.update {
+            it.copy(
+                isLoaded = true,
+                isLoading = false,
+                loadedModelId = modelId,
+                loadedBackend = chosenBackendName,
+                lastError = null,
+            )
+        }
+        return initializedEngine
+    }
+
+    private suspend fun releaseLocked() {
+        while (busyGenerating) {
+            runCatching { activeConversation?.cancelProcess() }
+            delay(80L)
+        }
+        activeConversation?.let { conv ->
+            activeConversation = null
+            runCatching { conv.close() }
+        }
+        engine?.let { eng ->
+            engine = null
+            runCatching { eng.close() }
+        }
+        loadedPath = null
+        loadedGpu = false
+        _state.update {
+            it.copy(
+                isLoaded = false,
+                isLoading = false,
+                isGenerating = false,
+                loadedModelId = null,
+                loadedBackend = null,
+            )
+        }
+    }
+
+    private fun scheduleIdleUnload(autoUnloadMinutes: Int) {
+        idleUnloadJob?.cancel()
+        idleUnloadJob = null
+        if (autoUnloadMinutes <= 0) {
+            unload()
+            return
+        }
+        idleUnloadJob = managerScope.launch {
+            delay(autoUnloadMinutes * 60_000L)
+            engineMutex.withLock {
+                if (!busyGenerating) {
+                    releaseLocked()
+                }
+            }
+        }
+    }
+
+    // ---- Prompt Execution + Offline Phone Tool Calling ----
+
+    suspend fun respond(
+        ask: Ask,
+        modelId: String,
+        useGpu: Boolean,
+        autoUnloadMinutes: Int,
+        tools: ToolRunner,
+    ): Reply = withContext(lmDispatcher) {
+        idleUnloadJob?.cancel()
+        idleUnloadJob = null
+
+        engineMutex.withLock {
+            val eng = ensureLoadedLocked(modelId, useGpu, ask.lang, ask.onStep)
+            val systemPrompt = buildLocalSystemPrompt(ask)
+            val promptWithHistory = buildPromptWithRecentHistory(ask)
+
+            val conv = eng.createConversation(
+                ConversationConfig(
+                    systemInstruction = Contents.of(systemPrompt),
+                    samplerConfig = SamplerConfig(topK = 24, topP = 0.9, temperature = 0.4),
+                )
+            )
+            activeConversation = conv
+            busyGenerating = true
+            _state.update { it.copy(isGenerating = true) }
+
+            val collectedThinking = mutableListOf<String>()
+            val toolResultLog = mutableListOf<String>()
+            var finalOutput = ""
+
+            try {
+                ask.onStep(ask.lang.t("Thinking offline…", "Mietitään paikallisesti…"))
+                var currentInput = promptWithHistory
+
+                for (round in 1..MAX_LOCAL_TOOL_ROUNDS) {
+                    val rawBuilder = StringBuilder()
+                    conv.sendMessageAsync(currentInput).collect { chunk ->
+                        rawBuilder.append(chunk.toString())
+                    }
+                    val raw = rawBuilder.toString().trim()
+                    val (thought, cleaned) = extractThinkBlock(raw)
+                    if (!thought.isNullOrBlank()) collectedThinking.add(thought)
+
+                    val toolCalls = parseToolCalls(cleaned)
+                    if (toolCalls.isEmpty()) {
+                        finalOutput = cleaned
+                        break
+                    }
+
+                    val roundResults = mutableListOf<String>()
+                    for ((toolName, argsJson) in toolCalls) {
+                        ask.onStep(PhoneTools.step(toolName, ask.lang))
+                        val res = withContext(Dispatchers.IO) { tools.run(toolName, argsJson) }
+                        roundResults.add("$toolName -> $res")
+                        toolResultLog.add(res)
+                    }
+
+                    // If we ran clear direct actions (like play_on_spotify / open_app / set_volume)
+                    // and no screen-reading follow-up is needed, finish fast for snappy local UX!
+                    val needsFollowUpReasoning = toolCalls.any { (name, _) ->
+                        name in setOf("read_screen", "clipboard_read", "recall", "system_status", "get_datetime", "calculate")
+                    }
+                    if (!needsFollowUpReasoning || round == MAX_LOCAL_TOOL_ROUNDS) {
+                        finalOutput = toolResultLog.joinToString("\n")
+                        break
+                    }
+
+                    ask.onStep(ask.lang.t("Summarizing result…", "Kootaan vastausta…"))
+                    currentInput = "Tool results:\n${roundResults.joinToString("\n")}\n\n" +
+                        "Reply concisely to the user in ${if (ask.lang == Lang.FI) "Finnish" else "English"} based on these tool results. Do not output [[TOOL:...]] unless another action is strictly needed."
+                }
+            } catch (e: CancellationException) {
+                runCatching { conv.cancelProcess() }
+                throw e
+            } finally {
+                busyGenerating = false
+                _state.update { it.copy(isGenerating = false) }
+                activeConversation = null
+                runCatching { conv.close() }
+                scheduleIdleUnload(autoUnloadMinutes)
+            }
+
+            val cleanReply = finalOutput
+                .replace(TOOL_MARKER_REGEX, "")
+                .trim()
+                .ifBlank { toolResultLog.joinToString("\n") }
+                .ifBlank { ask.lang.t("(no answer)", "(ei vastausta)") }
+
+            val estIn = (systemPrompt.length + promptWithHistory.length) / 4
+            val estOut = cleanReply.length / 4
+            Reply(
+                text = cleanReply,
+                model = modelId,
+                thinking = collectedThinking.joinToString("\n\n").ifBlank { null },
+                usage = TokenUsage(inputTokens = estIn, outputTokens = estOut),
+            )
+        }
+    }
+
+    private fun buildLocalSystemPrompt(ask: Ask): String {
+        val langName = if (ask.lang == Lang.FI) "Finnish" else "English"
+        val notesLine = if (ask.notes.isNotEmpty()) {
+            "\nUser notes: " + ask.notes.takeLast(6).joinToString("; ")
+        } else ""
+        val screenTools = if (ask.accessibilityEnabled) {
+            "read_screen{}, tap_screen{\"target\":str}, long_press_screen{\"target\":str}, " +
+                "type_text{\"text\":str,\"field\":str,\"submit\":bool}, paste_text{\"field\":str,\"submit\":bool}, " +
+                "clear_text_field{\"field\":str}, scroll_screen{\"direction\":\"down\"|\"up\"}, " +
+                "swipe_screen{\"direction\":\"left\"|\"right\"|\"up\"|\"down\"}, " +
+                "press_home{}, press_back{}, open_recents{}, open_notifications{}, open_quick_settings{}, lock_screen{}"
+        } else ""
+
+        return buildString {
+            append("You are Orbi, a concise on-device Android phone assistant. Always reply in $langName.")
+            append(notesLine)
+            append("\n\nYou can control the phone by outputting one or more tool markers on their own line in EXACT format:\n")
+            append("[[TOOL:tool_name|{\"arg\":\"value\"}]]\n")
+            append("Available tools:\n")
+            append("- open_app{\"name\":str}\n")
+            append("- play_on_spotify{\"query\":str} (use when user asks to play a specific song/artist/playlist on Spotify)\n")
+            append("- play_on_youtube{\"query\":str}\n")
+            append("- web_search_in_browser{\"query\":str}\n")
+            append("- open_website{\"url\":str}\n")
+            append("- set_volume{\"percent\":0..100}, volume_adjust{\"direction\":\"up\"|\"down\"}\n")
+            append("- media_control{\"action\":\"play\"|\"pause\"|\"next\"|\"previous\"|\"stop\"}\n")
+            append("- toggle_flashlight{\"mode\":\"on\"|\"off\"|\"toggle\"}\n")
+            append("- set_timer{\"seconds\":int,\"label\":str}, set_alarm{\"hour\":0..23,\"minute\":0..59}\n")
+            append("- open_settings{\"page\":\"wifi\"|\"bluetooth\"|\"display\"|\"sound\"|\"battery\"|\"apps\"|\"main\"}\n")
+            append("- calculate{\"expression\":str}, clipboard_read{}, clipboard_write{\"text\":str}, get_datetime{}, system_status{}\n")
+            append("- remember{\"fact\":str}, recall{}, flip_coin{}, roll_dice{\"sides\":int}\n")
+            if (screenTools.isNotEmpty()) append("- $screenTools\n")
+            append("Rules: If the user asks to perform a phone action, output ONLY the needed [[TOOL:...]] line(s) with valid JSON. Otherwise answer briefly and clearly in $langName.")
+        }
+    }
+
+    private fun buildPromptWithRecentHistory(ask: Ask): String {
+        val recent = ask.history
+            .filter { it.role == "user" || it.role == "assistant" }
+            .takeLast(4)
+        if (recent.isEmpty()) return ask.text
+        return buildString {
+            append("Recent conversation:\n")
+            for (t in recent) {
+                val speaker = if (t.role == "user") "User" else "Orbi"
+                append("$speaker: ${t.text.take(260)}\n")
+            }
+            append("\nUser: ${ask.text}")
+        }
+    }
+
+    private fun extractThinkBlock(raw: String): Pair<String?, String> {
+        val match = THINK_TAG_REGEX.find(raw) ?: return null to raw
+        val thought = match.groupValues[1].trim()
+        val cleaned = raw.replace(THINK_TAG_REGEX, "").trim()
+        return thought.takeIf { it.isNotEmpty() } to cleaned
+    }
+
+    private fun parseToolCalls(text: String): List<Pair<String, JSONObject>> {
+        val validNames = PhoneTools.ALL.map { it.name }.toSet()
+        val results = mutableListOf<Pair<String, JSONObject>>()
+        TOOL_MARKER_REGEX.findAll(text).forEach { m ->
+            val name = m.groupValues[1].trim()
+            val rawJson = m.groupValues[2].trim().ifEmpty { "{}" }
+            if (name in validNames) {
+                val obj = runCatching { JSONObject(rawJson) }.getOrElse { JSONObject() }
+                results.add(name to obj)
+            }
+        }
+        return results
+    }
+
+    private fun resolveDisplayName(uri: Uri): String? = runCatching {
+        appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+            if (c.moveToFirst()) c.getString(0) else null
+        }
+    }.getOrNull() ?: uri.lastPathSegment?.substringAfterLast('/')
+
+    private companion object {
+        const val TAG = "LocalLlmManager"
+        const val MAX_LOCAL_TOOL_ROUNDS = 3
+        val THINK_TAG_REGEX = Regex("<think>([\\s\\S]*?)</think>", RegexOption.IGNORE_CASE)
+        val TOOL_MARKER_REGEX = Regex("\\[\\[TOOL:([a-z0-9_]+)\\|(\\{[^\\n]*\\})\\]\\]", RegexOption.IGNORE_CASE)
+    }
+}

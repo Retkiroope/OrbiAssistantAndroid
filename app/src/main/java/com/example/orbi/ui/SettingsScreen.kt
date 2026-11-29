@@ -72,6 +72,9 @@ fun SettingsScreen(
     showBack: Boolean,
     onUpdateSettings: (Settings) -> Unit,
     onSaveKey: (Provider, String, Int) -> Unit,
+    onSaveVertexJson: (String) -> Unit,
+    onImportVertexUri: (Uri) -> Unit,
+    onTestVertex: () -> Unit,
     onTestGeminiKey: () -> Unit,
     onOpenModelPicker: () -> Unit,
     onTestVoice: () -> Unit,
@@ -82,6 +85,13 @@ fun SettingsScreen(
     onSaveCustomCommand: (String, String, String?) -> Boolean,
     onRemoveCustomCommand: (String) -> Unit,
     onRunCustomCommand: (String) -> Unit,
+    onSetLocalAiEnabled: (Boolean) -> Unit,
+    onSelectLocalModel: (String) -> Unit,
+    onDownloadLocalModel: (String) -> Unit,
+    onCancelLocalDownload: () -> Unit,
+    onImportLocalModelUri: (Uri) -> Unit,
+    onDeleteLocalModel: (String) -> Unit,
+    onUnloadLocalModel: () -> Unit,
     onBack: () -> Unit,
 ) {
     val s = state.settings
@@ -91,7 +101,8 @@ fun SettingsScreen(
     val missingAnyCloudKey = !state.hasGeminiKey1 &&
         !state.hasGeminiKey2 &&
         !state.hasOpenRouterKey &&
-        !state.hasClaudeKey
+        !state.hasClaudeKey &&
+        !state.hasVertexAccount
 
     Column(
         modifier = Modifier
@@ -168,12 +179,23 @@ fun SettingsScreen(
                                 onUpdateSettings = onUpdateSettings,
                                 onOpenModelPicker = onOpenModelPicker,
                                 onOpenKeysTab = { activeTab = SettingsTab.KEYS },
+                                onSetLocalAiEnabled = onSetLocalAiEnabled,
+                                onSelectLocalModel = onSelectLocalModel,
+                                onDownloadLocalModel = onDownloadLocalModel,
+                                onCancelLocalDownload = onCancelLocalDownload,
+                                onImportLocalModelUri = onImportLocalModelUri,
+                                onDeleteLocalModel = onDeleteLocalModel,
+                                onUnloadLocalModel = onUnloadLocalModel,
                             )
 
                             SettingsTab.KEYS -> ApiKeysSettingsTab(
                                 state = state,
                                 lang = l,
+                                onUpdateSettings = onUpdateSettings,
                                 onSaveKey = onSaveKey,
+                                onSaveVertexJson = onSaveVertexJson,
+                                onImportVertexUri = onImportVertexUri,
+                                onTestVertex = onTestVertex,
                                 onTestGeminiKey = onTestGeminiKey,
                             )
                         }
@@ -650,6 +672,13 @@ private fun AiAndPhoneSettingsTab(
     onUpdateSettings: (Settings) -> Unit,
     onOpenModelPicker: () -> Unit,
     onOpenKeysTab: () -> Unit,
+    onSetLocalAiEnabled: (Boolean) -> Unit,
+    onSelectLocalModel: (String) -> Unit,
+    onDownloadLocalModel: (String) -> Unit,
+    onCancelLocalDownload: () -> Unit,
+    onImportLocalModelUri: (Uri) -> Unit,
+    onDeleteLocalModel: (String) -> Unit,
+    onUnloadLocalModel: () -> Unit,
 ) {
     val ctx = LocalContext.current
 
@@ -722,6 +751,7 @@ private fun AiAndPhoneSettingsTab(
                     if (state.hasGeminiKey1) add("Gemini K1")
                     if (state.hasGeminiKey2) add("Gemini K2")
                     if (state.hasOpenRouterKey) add("OpenRouter")
+                    if (state.hasVertexAccount) add("Vertex AI")
                     if (state.hasClaudeKey) add("Claude")
                 }.joinToString(" · ").ifEmpty {
                     lang.t("No keys saved yet", "Ei tallennettuja avaimia")
@@ -739,6 +769,20 @@ private fun AiAndPhoneSettingsTab(
             )
         }
     }
+
+    LocalAiSettingsSection(
+        state = state,
+        settings = settings,
+        lang = lang,
+        onSetLocalAiEnabled = onSetLocalAiEnabled,
+        onUpdateSettings = onUpdateSettings,
+        onSelectLocalModel = onSelectLocalModel,
+        onDownloadLocalModel = onDownloadLocalModel,
+        onCancelLocalDownload = onCancelLocalDownload,
+        onImportLocalModelUri = onImportLocalModelUri,
+        onDeleteLocalModel = onDeleteLocalModel,
+        onUnloadLocalModel = onUnloadLocalModel,
+    )
 
     DesktopSettingsSection(title = lang.t("Phone Control & Popup", "Puhelimen ohjaus & ikkuna")) {
         PermissionStatusRow(
@@ -798,9 +842,22 @@ private fun AiAndPhoneSettingsTab(
 private fun ApiKeysSettingsTab(
     state: OrbiUiState,
     lang: Lang,
+    onUpdateSettings: (Settings) -> Unit,
     onSaveKey: (Provider, String, Int) -> Unit,
+    onSaveVertexJson: (String) -> Unit,
+    onImportVertexUri: (Uri) -> Unit,
+    onTestVertex: () -> Unit,
     onTestGeminiKey: () -> Unit,
 ) {
+    VertexAiSettingsSection(
+        state = state,
+        lang = lang,
+        onUpdateSettings = onUpdateSettings,
+        onSaveVertexJson = onSaveVertexJson,
+        onImportVertexUri = onImportVertexUri,
+        onTestVertex = onTestVertex,
+    )
+
     DesktopSettingsSection(title = lang.t("API Keys (Encrypted)", "API-avaimet (salattu)")) {
         KeyInputRow(
             label = lang.t("Gemini Key 1 (Free)", "Gemini-avain 1 (Ilmainen)"),

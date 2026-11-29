@@ -106,9 +106,18 @@ class GeminiBrain(
 
         var usedModel = model
         val collectedThoughts = mutableListOf<String>()
+        var totalInputTokens = 0
+        var totalOutputTokens = 0
+        var totalCachedTokens = 0
 
         repeat(Brain.MAX_ROUNDS) {
             val data = post(system, contents, model, activeKeys, ask)
+
+            data.optJSONObject("usageMetadata")?.let { u ->
+                totalInputTokens += u.optInt("promptTokenCount", 0)
+                totalOutputTokens += u.optInt("candidatesTokenCount", 0) + u.optInt("thoughtsTokenCount", 0)
+                totalCachedTokens += u.optInt("cachedContentTokenCount", 0)
+            }
 
             data.optString("modelVersion").takeIf { it.isNotBlank() }?.let { usedModel = it }
 
@@ -156,6 +165,11 @@ class GeminiBrain(
                     text = texts.joinToString("\n"),
                     model = usedModel,
                     thinking = collectedThoughts.joinToString("\n\n").ifBlank { null },
+                    usage = TokenUsage(
+                        inputTokens = totalInputTokens,
+                        outputTokens = totalOutputTokens,
+                        cachedInputTokens = totalCachedTokens,
+                    ),
                 )
             }
 

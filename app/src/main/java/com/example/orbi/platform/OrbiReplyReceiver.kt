@@ -6,11 +6,14 @@ import android.content.Intent
 import androidx.core.app.RemoteInput
 import com.example.orbi.core.Ask
 import com.example.orbi.core.ClaudeBrain
+import com.example.orbi.core.CreditMonitor
 import com.example.orbi.core.Fast
 import com.example.orbi.core.FastCommands
 import com.example.orbi.core.GeminiBrain
 import com.example.orbi.core.NoteStore
 import com.example.orbi.core.Provider
+import com.example.orbi.core.UsageBucket
+import com.example.orbi.core.VertexConfig
 import com.example.orbi.core.VoiceText
 import com.example.orbi.data.Prefs
 import com.example.orbi.data.SecureKeys
@@ -51,38 +54,74 @@ class OrbiReplyReceiver : BroadcastReceiver() {
                                 "OrbiTools mode: command not recognized as a local phone tool.",
                                 "OrbiTools-tila: komentoa ei tunnistettu paikalliseksi puhelintyökaluksi.",
                             )
+                        } else if (settings.provider == Provider.LOCAL) {
+                            settings.lang.t(
+                                "Local AI runs inside Orbi so it never stays loaded in the background. Open Orbi to ask Local AI.",
+                                "Paikallinen AI toimii Orbi-sovelluksessa, jotta se ei jää taustalle kuluttamaan muistia. Avaa Orbi kysyäksesi paikalliselta AI:lta.",
+                            )
                         } else {
                             val keys = SecureKeys(context)
-                            val brain = if (settings.provider == Provider.GEMINI) {
-                                val geminiKey = if (settings.freeOnly) {
-                                    keys.get(Provider.GEMINI, 1)
-                                } else {
-                                    keys.get(Provider.GEMINI, 2).ifBlank { keys.get(Provider.GEMINI, 1) }
-                                }
-                                GeminiBrain(
-                                    apiKey = geminiKey,
-                                    model = settings.geminiModel,
-                                    tools = actions,
-                                    secondaryApiKey = "",
+                            val creditMonitor = CreditMonitor(File(context.filesDir, "credit_usage.json"))
+                            val useVertexClaude = settings.provider == Provider.CLAUDE &&
+                                ((settings.claudeUseVertex && keys.hasVertexServiceAccount()) ||
+                                    (!keys.has(Provider.CLAUDE, 1) && keys.hasVertexServiceAccount()))
+                            val bucket = when (settings.provider) {
+                                Provider.CLAUDE -> if (useVertexClaude) UsageBucket.VERTEX_CLAUDE else UsageBucket.ANTHROPIC_DIRECT
+                                Provider.GEMINI -> if (!settings.freeOnly && keys.has(Provider.GEMINI, 2)) UsageBucket.GEMINI_PAID else UsageBucket.FREE_TIER
+                                else -> UsageBucket.FREE_TIER
+                            }
+                            if ((bucket == UsageBucket.VERTEX_CLAUDE || bucket == UsageBucket.GEMINI_PAID) &&
+                                settings.enforceCreditCap &&
+                                creditMonitor.load().googleCloudTotalUsd >= settings.monthlyCreditBudgetUsd.toDouble()
+                            ) {
+                                settings.lang.t(
+                                    "Monthly Google Cloud credit cap reached. Open Orbi → Usage & Limits to adjust or switch to Free mode.",
+                                    "Kuukauden Google Cloud -krediittiraja täynnä. Avaa Orbi → Käyttö & rajat säätääksesi tai vaihda ilmaistilaan.",
                                 )
                             } else {
-                                ClaudeBrain(
-                                    apiKey = keys.get(Provider.CLAUDE, 1),
-                                    model = settings.claudeModel,
-                                    tools = actions,
+                                val brain = if (settings.provider == Provider.GEMINI) {
+                                    val geminiKey = if (settings.freeOnly) {
+                                        keys.get(Provider.GEMINI, 1)
+                                    } else {
+                                        keys.get(Provider.GEMINI, 2).ifBlank { keys.get(Provider.GEMINI, 1) }
+                                    }
+                                    GeminiBrain(
+                                        apiKey = geminiKey,
+                                        model = settings.geminiModel,
+                                        tools = actions,
+                                        secondaryApiKey = "",
+                                    )
+                                } else {
+                                    ClaudeBrain(
+                                        apiKey = keys.get(Provider.CLAUDE, 1),
+                                        model = settings.claudeModel,
+                                        tools = actions,
+                                        vertex = if (useVertexClaude) {
+                                            VertexConfig(
+                                                serviceAccountJson = keys.getVertexServiceAccountJson(),
+                                                region = settings.vertexRegion,
+                                            )
+                                        } else null,
+                                    )
+                                }
+                                val reply = brain.respond(
+                                    Ask(
+                                        history = emptyList(),
+                                        text = query,
+                                        spoken = false,
+                                        lang = settings.lang,
+                                        notes = notes.all(),
+                                        accessibilityEnabled = OrbiAccessibilityService.isEnabled,
+                                    )
                                 )
+                                creditMonitor.record(
+                                    bucket = bucket,
+                                    modelId = reply.model,
+                                    usage = reply.usage,
+                                    fallbackTokens = (query.length + reply.text.length) / 4,
+                                )
+                                VoiceText.split(reply.text).shown
                             }
-                            val reply = brain.respond(
-                                Ask(
-                                    history = emptyList(),
-                                    text = query,
-                                    spoken = false,
-                                    lang = settings.lang,
-                                    notes = notes.all(),
-                                    accessibilityEnabled = OrbiAccessibilityService.isEnabled,
-                                )
-                            )
-                            VoiceText.split(reply.text).shown
                         }
 
                         withContext(Dispatchers.Main) {

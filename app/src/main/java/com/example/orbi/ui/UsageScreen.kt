@@ -32,6 +32,7 @@ import androidx.compose.ui.unit.dp
 import com.example.orbi.OrbiUiState
 import com.example.orbi.core.Models
 import com.example.orbi.core.Provider
+import com.example.orbi.data.Settings
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.OrbiThemeTokens
 
@@ -39,6 +40,8 @@ import com.example.ui.theme.OrbiThemeTokens
 fun UsageScreen(
     state: OrbiUiState,
     showBack: Boolean,
+    onUpdateSettings: (Settings) -> Unit,
+    onResetMonthCounter: () -> Unit,
     onNewChat: () -> Unit,
     onBack: () -> Unit,
 ) {
@@ -98,6 +101,10 @@ fun UsageScreen(
                         Text(
                             text = when (s.provider) {
                                 Provider.ORBI_TOOLS -> l.t("On-device local tools · Unlimited · Zero API calls", "Paikalliset työkalut · Rajaton · Ei API-kutsuja")
+                                Provider.LOCAL -> l.t(
+                                    "On-device LiteRT-LM · Free & Offline · ${s.model}",
+                                    "Laitteella LiteRT-LM · Ilmainen & Offline · ${s.model}",
+                                )
                                 Provider.GEMINI -> {
                                     val keyTag = if (s.freeOnly) l.t("Key 1 Free", "Avain 1 Ilmainen")
                                     else if (state.hasGeminiKey2) l.t("Key 2 Paid", "Avain 2 Maksullinen")
@@ -105,13 +112,24 @@ fun UsageScreen(
                                     "Google AI Studio ($keyTag) · ${s.model}"
                                 }
                                 Provider.OPENROUTER -> "OpenRouter (Free Tier) · ${s.model}"
-                                Provider.CLAUDE -> "Anthropic · ${s.model}"
+                                Provider.CLAUDE -> if (state.isClaudeUsingVertex) {
+                                    "Vertex AI (${s.vertexRegion}) · ${s.model}"
+                                } else {
+                                    "Anthropic Direct · ${s.model}"
+                                }
                             },
                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
+
+                // Monthly Google AI Ultra Credit Monitor & Cap Protection
+                MonthlyCreditMonitorCard(
+                    state = state,
+                    onUpdateSettings = onUpdateSettings,
+                    onResetMonthCounter = onResetMonthCounter,
+                )
 
                 // 2x2 Telemetry Metric Grid
                 Row(
@@ -196,7 +214,11 @@ fun UsageScreen(
                     Button(
                         onClick = {
                             val url = when (s.provider) {
-                                Provider.CLAUDE -> "https://console.anthropic.com"
+                                Provider.CLAUDE -> if (state.isClaudeUsingVertex) {
+                                    "https://console.cloud.google.com/billing"
+                                } else {
+                                    "https://console.anthropic.com"
+                                }
                                 Provider.OPENROUTER -> "https://openrouter.ai/keys"
                                 else -> "https://aistudio.google.com/rate-limit"
                             }
@@ -213,7 +235,7 @@ fun UsageScreen(
                     ) {
                         Text(
                             when (s.provider) {
-                                Provider.CLAUDE -> "Claude Console ↗"
+                                Provider.CLAUDE -> if (state.isClaudeUsingVertex) "Vertex Billing ↗" else "Claude Console ↗"
                                 Provider.OPENROUTER -> "OpenRouter ↗"
                                 else -> "AI Studio Limits ↗"
                             }

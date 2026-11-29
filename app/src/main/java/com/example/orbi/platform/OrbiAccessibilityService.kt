@@ -2,8 +2,15 @@ package com.example.orbi.platform
 
 import android.accessibilityservice.AccessibilityService
 import android.accessibilityservice.GestureDescription
+import android.content.ClipData
+import android.content.ClipboardManager
+import android.content.Context
 import android.graphics.Path
 import android.graphics.Rect
+import android.os.Build
+import android.os.Bundle
+import android.os.Handler
+import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
@@ -11,6 +18,8 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 
 class OrbiAccessibilityService : AccessibilityService() {
 
@@ -57,6 +66,7 @@ class OrbiAccessibilityService : AccessibilityService() {
 
     fun readScreenText(): String {
         val root = getUnderlyingRoot() ?: return "Could not read screen content (no active window)."
+        OrbiScreenIndicatorOverlay.showScan(this)
         val sb = StringBuilder()
         var visited = 0
         collectText(root, sb, depth = 0) { visited++ < MAX_NODES }
@@ -72,11 +82,22 @@ class OrbiAccessibilityService : AccessibilityService() {
     ) {
         if (depth > MAX_DEPTH || !canContinue()) return
         val text = node.text?.toString()?.trim()
-        if (!text.isNullOrEmpty()) {
+        val desc = node.contentDescription?.toString()?.trim()
+        val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            node.hintText?.toString()?.trim()
+        } else null
+        val editable = isEditableNode(node)
+        if (editable) {
+            val label = hint?.takeIf { it.isNotEmpty() }
+                ?: desc?.takeIf { it.isNotEmpty() }
+                ?: text?.takeIf { it.isNotEmpty() }
+                ?: "input"
+            val valuePart = if (!text.isNullOrEmpty() && text != hint) " = \"$text\"" else ""
+            sb.append("[TextBox: ").append(label).append(valuePart).append("]\n")
+        } else if (!text.isNullOrEmpty()) {
             sb.append(text).append('\n')
-        } else {
-            val desc = node.contentDescription?.toString()?.trim()
-            if (!desc.isNullOrEmpty()) sb.append(desc).append('\n')
+        } else if (!desc.isNullOrEmpty()) {
+            sb.append(desc).append('\n')
         }
         for (i in 0 until node.childCount) {
             val child = node.getChild(i) ?: continue
@@ -84,44 +105,368 @@ class OrbiAccessibilityService : AccessibilityService() {
         }
     }
 
-    fun tapText(target: String): Boolean {
-        val root = getUnderlyingRoot() ?: return false
-        return findAndClickNode(root, target.lowercase(), depth = 0)
+    private fun isEditableNode(node: AccessibilityNodeInfo): Boolean {
+        if (node.isEditable) return true
+        val cls = node.className?.toString().orEmpty()
+        return cls.contains("EditText", ignoreCase = true) ||
+            cls.contains("AutoCompleteTextView", ignoreCase = true)
     }
 
-    private fun findAndClickNode(node: AccessibilityNodeInfo, targetLower: String, depth: Int): Boolean {
-        if (depth > MAX_DEPTH) return false
+    private fun nodeMatchesField(node: AccessibilityNodeInfo, targetLower: String): Boolean {
         val text = node.text?.toString()?.lowercase().orEmpty()
         val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
-        if (text.contains(targetLower) || desc.contains(targetLower)) {
-            if (performClickOnNode(node)) return true
+        val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            node.hintText?.toString()?.lowercase().orEmpty()
+        } else ""
+        val viewId = node.viewIdResourceName?.substringAfterLast('/')?.lowercase().orEmpty()
+        return text.contains(targetLower) ||
+            desc.contains(targetLower) ||
+            hint.contains(targetLower) ||
+            viewId.contains(targetLower)
+    }
+
+    private fun findEditableNode(root: AccessibilityNodeInfo, fieldHint: String?): AccessibilityNodeInfo? {
+        val targetLower = fieldHint?.trim()?.lowercase().orEmpty()
+        val editables = mutableListOf<AccessibilityNodeInfo>()
+        var visited = 0
+        fun collectEditables(node: AccessibilityNodeInfo, depth: Int) {
+            if (depth > MAX_DEPTH || visited++ > MAX_NODES) return
+            if (isEditableNode(node) && node.isVisibleToUser) {
+                editables.add(node)
+            }
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i) ?: continue
+                collectEditables(child, depth + 1)
+            }
         }
-        for (i in 0 until node.childCount) {
-            val child = node.getChild(i) ?: continue
-            if (findAndClickNode(child, targetLower, depth + 1)) return true
+        collectEditables(root, 0)
+
+        if (targetLower.isNotEmpty()) {
+            editables.firstOrNull { nodeMatchesField(it, targetLower) }?.let { return it }
+            // Check parent labels for Compose / custom input wrappers
+            editables.firstOrNull { ed ->
+                val parent = ed.parent
+                parent != null && nodeMatchesField(parent, targetLower)
+            }?.let { return it }
+        }
+
+        val focused = runCatching { root.findFocus(AccessibilityNodeInfo.FOCUS_INPUT) }.getOrNull()
+        if (focused != null && isEditableNode(focused) && focused.packageName != packageName) {
+            return focused
+        }
+        return editables.firstOrNull()
+    }
+
+    private fun showBoundsIndicator(node: AccessibilityNodeInfo, label: String) {
+        val rect = Rect()
+        node.getBoundsInScreen(rect)
+        if (!rect.isEmpty) {
+            val cx = rect.centerX().toFloat()
+            val cy = rect.centerY().toFloat()
+            OrbiFloatingOverlay.avoidPointIfCovering(this, cx, cy)
+            OrbiScreenIndicatorOverlay.showTap(this, rect, cx, cy, label)
+        } else {
+            OrbiScreenIndicatorOverlay.showActionPulse(this, label)
+        }
+    }
+
+    private fun setClipboardSync(text: String): Boolean {
+        val latch = CountDownLatch(1)
+        var ok = false
+        val runnable = Runnable {
+            ok = runCatching {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("Orbi", text))
+                true
+            }.getOrDefault(false)
+            latch.countDown()
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            runnable.run()
+        } else {
+            Handler(Looper.getMainLooper()).post(runnable)
+            runCatching { latch.await(1500L, TimeUnit.MILLISECONDS) }
+        }
+        return ok
+    }
+
+    private fun readClipboardSync(): String? {
+        val latch = CountDownLatch(1)
+        var value: String? = null
+        val runnable = Runnable {
+            value = runCatching {
+                val cm = getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(this)?.toString()
+            }.getOrNull()
+            latch.countDown()
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            runnable.run()
+        } else {
+            Handler(Looper.getMainLooper()).post(runnable)
+            runCatching { latch.await(1500L, TimeUnit.MILLISECONDS) }
+        }
+        return value
+    }
+
+    private fun submitEditableNode(root: AccessibilityNodeInfo, node: AccessibilityNodeInfo): Boolean {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.R) {
+            val imeActionId = AccessibilityNodeInfo.AccessibilityAction.ACTION_IME_ENTER.id
+            if (node.performAction(imeActionId)) return true
+        }
+        // Fallback: tap a visible Send / Search / Go / Submit button if present
+        val submitWords = listOf("send", "search", "go", "submit", "lähetä", "hae")
+        for (word in submitWords) {
+            if (findAndClickNode(root, word, word, depth = 0)) return true
         }
         return false
     }
 
-    private fun performClickOnNode(node: AccessibilityNodeInfo): Boolean {
+    fun typeTextIntoField(
+        text: String,
+        fieldHint: String? = null,
+        append: Boolean = false,
+        submit: Boolean = false,
+    ): Pair<Boolean, String> {
+        val root = getUnderlyingRoot()
+            ?: return false to "Could not find active app window to type into."
+        val target = findEditableNode(root, fieldHint)
+            ?: return false to if (!fieldHint.isNullOrBlank()) {
+                "Could not find a text box matching \"$fieldHint\" on screen."
+            } else {
+                "No text box is visible or focused on screen. Tap a text box first, then ask Orbi to type."
+            }
+
+        showBoundsIndicator(target, "Type")
+        target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+
+        val existing = target.text?.toString().orEmpty()
+        val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+            target.hintText?.toString().orEmpty()
+        } else ""
+        val effectiveExisting = if (existing == hint) "" else existing
+        val finalText = if (append && effectiveExisting.isNotEmpty()) {
+            "$effectiveExisting$text"
+        } else {
+            text
+        }
+
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, finalText)
+        }
+        var typed = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+
+        // Fallback for WebViews / custom editors that reject ACTION_SET_TEXT: paste via clipboard
+        if (!typed) {
+            if (setClipboardSync(if (append) text else finalText)) {
+                if (!append && effectiveExisting.isNotEmpty()) {
+                    val selArgs = Bundle().apply {
+                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_START_INT, 0)
+                        putInt(AccessibilityNodeInfo.ACTION_ARGUMENT_SELECTION_END_INT, effectiveExisting.length)
+                    }
+                    target.performAction(AccessibilityNodeInfo.ACTION_SET_SELECTION, selArgs)
+                }
+                typed = target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+            }
+        }
+
+        if (!typed) {
+            return false to "This text box blocked automated typing."
+        }
+        val submitted = if (submit) submitEditableNode(root, target) else false
+        val preview = text.take(60) + if (text.length > 60) "…" else ""
+        return true to if (submitted) {
+            "Typed \"$preview\" and submitted."
+        } else {
+            "Typed \"$preview\" into the text box."
+        }
+    }
+
+    fun pasteIntoField(fieldHint: String? = null, submit: Boolean = false): Pair<Boolean, String> {
+        val root = getUnderlyingRoot()
+            ?: return false to "Could not find active app window to paste into."
+        val target = findEditableNode(root, fieldHint)
+            ?: return false to if (!fieldHint.isNullOrBlank()) {
+                "Could not find a text box matching \"$fieldHint\" on screen."
+            } else {
+                "No text box is visible or focused on screen to paste into."
+            }
+
+        showBoundsIndicator(target, "Paste")
+        target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+
+        var pasted = target.performAction(AccessibilityNodeInfo.ACTION_PASTE)
+        if (!pasted) {
+            val clipText = readClipboardSync()
+            if (!clipText.isNullOrEmpty()) {
+                val args = Bundle().apply {
+                    putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, clipText)
+                }
+                pasted = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+            }
+        }
+        if (!pasted) {
+            return false to "Could not paste clipboard into the text box (clipboard may be empty or blocked)."
+        }
+        val submitted = if (submit) submitEditableNode(root, target) else false
+        return true to if (submitted) "Pasted clipboard and submitted." else "Pasted clipboard into the text box."
+    }
+
+    fun clearTextField(fieldHint: String? = null): Pair<Boolean, String> {
+        val root = getUnderlyingRoot()
+            ?: return false to "Could not find active app window."
+        val target = findEditableNode(root, fieldHint)
+            ?: return false to "No text box found on screen to clear."
+
+        showBoundsIndicator(target, "Clear")
+        target.performAction(AccessibilityNodeInfo.ACTION_CLICK)
+        target.performAction(AccessibilityNodeInfo.ACTION_FOCUS)
+        val args = Bundle().apply {
+            putCharSequence(AccessibilityNodeInfo.ACTION_ARGUMENT_SET_TEXT_CHARSEQUENCE, "")
+        }
+        val cleared = target.performAction(AccessibilityNodeInfo.ACTION_SET_TEXT, args)
+        return if (cleared) {
+            true to "Cleared the text box."
+        } else {
+            false to "Could not clear this text box."
+        }
+    }
+
+    fun longPressText(target: String): Boolean {
+        val root = getUnderlyingRoot() ?: return false
+        return findAndLongClickNode(root, target.lowercase(), target, depth = 0)
+    }
+
+    private fun findAndLongClickNode(
+        node: AccessibilityNodeInfo,
+        targetLower: String,
+        displayTarget: String,
+        depth: Int,
+    ): Boolean {
+        if (depth > MAX_DEPTH) return false
+        val text = node.text?.toString()?.lowercase().orEmpty()
+        val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
+        if (text.contains(targetLower) || desc.contains(targetLower)) {
+            val label = node.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                ?: node.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                ?: displayTarget
+            val rect = Rect()
+            node.getBoundsInScreen(rect)
+            var current: AccessibilityNodeInfo? = node
+            var hops = 0
+            while (current != null && hops++ < 10) {
+                if (current.isLongClickable) {
+                    showBoundsIndicator(node, "Hold $label")
+                    if (current.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) return true
+                }
+                current = current.parent
+            }
+            if (!rect.isEmpty) {
+                val cx = rect.centerX().toFloat()
+                val cy = rect.centerY().toFloat()
+                OrbiFloatingOverlay.avoidPointIfCovering(this, cx, cy)
+                OrbiScreenIndicatorOverlay.showTap(this, rect, cx, cy, "Hold $label")
+                val path = Path().apply { moveTo(cx, cy) }
+                val stroke = GestureDescription.StrokeDescription(path, 0, 650)
+                dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+                return true
+            }
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            if (findAndLongClickNode(child, targetLower, displayTarget, depth + 1)) return true
+        }
+        return false
+    }
+
+    fun swipeDirection(direction: String): Boolean {
+        val dm = resources.displayMetrics
+        val w = dm.widthPixels.toFloat()
+        val h = dm.heightPixels.toFloat()
+        val (sx, sy, ex, ey, badge) = when (direction.lowercase()) {
+            "left" -> listOf(w * 0.82f, h * 0.5f, w * 0.18f, h * 0.5f, "Swipe Left")
+            "right" -> listOf(w * 0.18f, h * 0.5f, w * 0.82f, h * 0.5f, "Swipe Right")
+            "up" -> listOf(w * 0.5f, h * 0.75f, w * 0.5f, h * 0.25f, "Swipe Up")
+            else -> listOf(w * 0.5f, h * 0.25f, w * 0.5f, h * 0.75f, "Swipe Down")
+        }
+        OrbiScreenIndicatorOverlay.showActionPulse(this, badge as String)
+        val path = Path().apply {
+            moveTo(sx as Float, sy as Float)
+            lineTo(ex as Float, ey as Float)
+        }
+        val stroke = GestureDescription.StrokeDescription(path, 0, 260)
+        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+    }
+
+    fun tapText(target: String): Boolean {
+        val root = getUnderlyingRoot() ?: return false
+        return findAndClickNode(root, target.lowercase(), target, depth = 0)
+    }
+
+    private fun findAndClickNode(
+        node: AccessibilityNodeInfo,
+        targetLower: String,
+        displayTarget: String,
+        depth: Int,
+    ): Boolean {
+        if (depth > MAX_DEPTH) return false
+        val text = node.text?.toString()?.lowercase().orEmpty()
+        val desc = node.contentDescription?.toString()?.lowercase().orEmpty()
+        if (text.contains(targetLower) || desc.contains(targetLower)) {
+            val label = node.text?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                ?: node.contentDescription?.toString()?.trim()?.takeIf { it.isNotEmpty() }
+                ?: displayTarget
+            if (performClickOnNode(node, label)) return true
+        }
+        for (i in 0 until node.childCount) {
+            val child = node.getChild(i) ?: continue
+            if (findAndClickNode(child, targetLower, displayTarget, depth + 1)) return true
+        }
+        return false
+    }
+
+    private fun performClickOnNode(node: AccessibilityNodeInfo, label: String?): Boolean {
+        val targetBounds = Rect()
+        node.getBoundsInScreen(targetBounds)
+
         var current: AccessibilityNodeInfo? = node
         var hops = 0
         while (current != null && hops++ < 10) {
             if (current.isClickable) {
+                val clickBounds = Rect()
+                current.getBoundsInScreen(clickBounds)
+                val visualBounds = if (!targetBounds.isEmpty) targetBounds else clickBounds
+                if (!visualBounds.isEmpty) {
+                    OrbiScreenIndicatorOverlay.showTap(
+                        ctx = this,
+                        bounds = visualBounds,
+                        x = visualBounds.centerX().toFloat(),
+                        y = visualBounds.centerY().toFloat(),
+                        label = label,
+                    )
+                }
                 return current.performAction(AccessibilityNodeInfo.ACTION_CLICK)
             }
             current = current.parent
         }
-        val bounds = Rect()
-        node.getBoundsInScreen(bounds)
-        if (!bounds.isEmpty) {
-            tapCoordinates(bounds.centerX().toFloat(), bounds.centerY().toFloat())
+        if (!targetBounds.isEmpty) {
+            val cx = targetBounds.centerX().toFloat()
+            val cy = targetBounds.centerY().toFloat()
+            OrbiFloatingOverlay.avoidPointIfCovering(this, cx, cy)
+            OrbiScreenIndicatorOverlay.showTap(this, targetBounds, cx, cy, label)
+            tapCoordinates(cx, cy, showIndicator = false)
             return true
         }
         return false
     }
 
-    fun tapCoordinates(x: Float, y: Float) {
+    fun tapCoordinates(x: Float, y: Float, showIndicator: Boolean = true) {
+        if (showIndicator) {
+            OrbiFloatingOverlay.avoidPointIfCovering(this, x, y)
+            OrbiScreenIndicatorOverlay.showTap(this, null, x, y, null)
+        }
         val path = Path().apply { moveTo(x, y) }
         val stroke = GestureDescription.StrokeDescription(path, 0, 90)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
@@ -129,6 +474,7 @@ class OrbiAccessibilityService : AccessibilityService() {
     }
 
     fun scroll(forward: Boolean): Boolean {
+        OrbiScreenIndicatorOverlay.showScroll(this, forward)
         val root = getUnderlyingRoot()
         val nodeScrolled = if (root != null) performScroll(root, forward, depth = 0) else false
         if (nodeScrolled) return true
@@ -167,7 +513,21 @@ class OrbiAccessibilityService : AccessibilityService() {
         return false
     }
 
-    fun performGlobal(action: Int): Boolean = performGlobalAction(action)
+    fun performGlobal(action: Int): Boolean {
+        val badge = when (action) {
+            GLOBAL_ACTION_HOME -> "Home"
+            GLOBAL_ACTION_BACK -> "Back"
+            GLOBAL_ACTION_RECENTS -> "Recents"
+            GLOBAL_ACTION_NOTIFICATIONS -> "Notifications"
+            GLOBAL_ACTION_QUICK_SETTINGS -> "Quick Settings"
+            GLOBAL_ACTION_LOCK_SCREEN -> "Lock Screen"
+            else -> null
+        }
+        if (badge != null) {
+            OrbiScreenIndicatorOverlay.showActionPulse(this, badge)
+        }
+        return performGlobalAction(action)
+    }
 
     /**
      * Returns true once [targetPackage] has a visible application window AND has rendered

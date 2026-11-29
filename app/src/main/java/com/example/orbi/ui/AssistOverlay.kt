@@ -1,5 +1,10 @@
 package com.example.orbi.ui
 
+import androidx.compose.animation.core.RepeatMode
+import androidx.compose.animation.core.animateFloat
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -28,13 +33,16 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.automirrored.filled.Send
+import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.BookmarkAdded
+import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DragIndicator
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Stop
+import androidx.compose.material.icons.filled.TouchApp
 import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -51,16 +59,19 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import com.example.orbi.LiveStep
 import com.example.orbi.OrbState
 import com.example.orbi.OrbiEngine
 import com.example.ui.theme.OrbiThemeTokens
@@ -117,11 +128,23 @@ fun AssistChipOverlay(
         onDispose { onRequestFocusable(false) }
     }
 
-    val borderColor = when (state.orb) {
-        OrbState.THINKING -> ext.thinking
-        OrbState.SPEAKING -> ext.speaking
+    val borderColor = when {
+        state.isScreenControlling -> MaterialTheme.colorScheme.primary
+        state.orb == OrbState.THINKING -> ext.thinking
+        state.orb == OrbState.SPEAKING -> ext.speaking
         else -> MaterialTheme.colorScheme.primary
     }
+
+    val pulseTransition = rememberInfiniteTransition(label = "control_pulse")
+    val liveDotAlpha by pulseTransition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 1f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 650),
+            repeatMode = RepeatMode.Reverse,
+        ),
+        label = "live_dot_alpha",
+    )
 
     Box(
         modifier = Modifier
@@ -134,7 +157,11 @@ fun AssistChipOverlay(
                 .fillMaxWidth()
                 .clip(RoundedCornerShape(24.dp))
                 .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.97f))
-                .border(1.5.dp, borderColor.copy(alpha = 0.85f), RoundedCornerShape(24.dp))
+                .border(
+                    width = if (state.isScreenControlling) 2.dp else 1.5.dp,
+                    color = borderColor.copy(alpha = if (state.isScreenControlling) 0.95f else 0.85f),
+                    shape = RoundedCornerShape(24.dp),
+                )
                 .padding(horizontal = 14.dp, vertical = 10.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
@@ -181,6 +208,7 @@ fun AssistChipOverlay(
                             text = when {
                                 isEditing -> lang.t("Edit speech", "Muokkaa puhetta")
                                 isReviewing -> lang.t("Check before sending", "Tarkista ennen lähetystä")
+                                state.isScreenControlling -> lang.t("Controlling screen", "Ohjaa näyttöä")
                                 state.orb == OrbState.LISTENING -> lang.t("Listening…", "Kuunnellaan…")
                                 state.orb == OrbState.THINKING -> state.status.ifBlank { lang.t("Thinking…", "Mietitään…") }
                                 state.orb == OrbState.SPEAKING -> lang.t("Speaking…", "Puhutaan…")
@@ -199,6 +227,30 @@ fun AssistChipOverlay(
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                             )
+                        } else if (state.isScreenControlling) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                                modifier = Modifier.testTag("overlay_screen_control_badge"),
+                            ) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(7.dp)
+                                        .alpha(liveDotAlpha)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary)
+                                )
+                                Text(
+                                    text = state.status.ifBlank {
+                                        state.screenControlAction
+                                            ?: lang.t("Live automation active", "Näytönohjaus käynnissä")
+                                    },
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
                         }
                     }
 
@@ -209,7 +261,7 @@ fun AssistChipOverlay(
                             onOpenApp()
                         },
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(48.dp)
                             .testTag("overlay_open_app_button"),
                     ) {
                         Icon(
@@ -226,7 +278,7 @@ fun AssistChipOverlay(
                             onClose()
                         },
                         modifier = Modifier
-                            .size(40.dp)
+                            .size(48.dp)
                             .testTag("overlay_close_button"),
                     ) {
                         Icon(
@@ -438,6 +490,7 @@ fun AssistChipOverlay(
                     }
                 }
             } else {
+                val showLiveSteps = state.orb == OrbState.THINKING && state.liveSteps.isNotEmpty()
                 val bodyText = when {
                     state.orb == OrbState.LISTENING && state.draft.isNotBlank() -> state.draft
                     !state.currentAssistAnswer.isNullOrBlank() -> state.currentAssistAnswer!!
@@ -450,17 +503,26 @@ fun AssistChipOverlay(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Box(
-                        modifier = Modifier
-                            .weight(1f)
-                            .heightIn(max = 150.dp)
-                            .verticalScroll(rememberScrollState()),
-                    ) {
-                        Text(
-                            text = bodyText,
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.onSurface,
+                    if (showLiveSteps) {
+                        OverlayLiveStepsFeed(
+                            steps = state.liveSteps,
+                            isScreenControlling = state.isScreenControlling,
+                            liveDotAlpha = liveDotAlpha,
+                            modifier = Modifier.weight(1f),
                         )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .heightIn(max = 150.dp)
+                                .verticalScroll(rememberScrollState()),
+                        ) {
+                            Text(
+                                text = bodyText,
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurface,
+                            )
+                        }
                     }
 
                     if (state.orb == OrbState.READY) {
@@ -470,7 +532,7 @@ fun AssistChipOverlay(
                                 isEditing = true
                             },
                             modifier = Modifier
-                                .size(44.dp)
+                                .size(48.dp)
                                 .clip(CircleShape)
                                 .background(MaterialTheme.colorScheme.surfaceVariant)
                                 .testTag("overlay_pencil_edit_button"),
@@ -485,20 +547,30 @@ fun AssistChipOverlay(
                     }
 
                     val busy = state.orb == OrbState.LISTENING || state.orb == OrbState.THINKING || state.orb == OrbState.SPEAKING
+                    val stopBg = if (state.isScreenControlling) {
+                        MaterialTheme.colorScheme.error
+                    } else {
+                        borderColor
+                    }
+                    val stopFg = if (state.isScreenControlling) {
+                        MaterialTheme.colorScheme.onError
+                    } else {
+                        MaterialTheme.colorScheme.onPrimary
+                    }
                     IconButton(
                         onClick = {
                             if (busy) engine.stop() else engine.talkStart()
                         },
                         modifier = Modifier
-                            .size(46.dp)
+                            .size(48.dp)
                             .clip(CircleShape)
-                            .background(if (busy) borderColor else MaterialTheme.colorScheme.primaryContainer)
+                            .background(if (busy) stopBg else MaterialTheme.colorScheme.primaryContainer)
                             .testTag("overlay_mic_toggle_button"),
                     ) {
                         Icon(
                             imageVector = if (busy) Icons.Filled.Stop else Icons.Filled.Mic,
                             contentDescription = if (busy) lang.t("Stop", "Pysäytä") else lang.t("Speak", "Puhu"),
-                            tint = if (busy) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                            tint = if (busy) stopFg else MaterialTheme.colorScheme.primary,
                         )
                     }
                 }
@@ -552,6 +624,58 @@ fun AssistChipOverlay(
                                 )
                             }
                         }
+                    }
+                }
+
+                // Redirect to real AI button whenever OrbiTools handled the prompt
+                val orbiToolsPrompt = state.lastOrbiToolsPrompt
+                if (!state.currentAssistAnswer.isNullOrBlank() &&
+                    state.orb != OrbState.THINKING &&
+                    state.lastAnswerWasOrbiTools &&
+                    !orbiToolsPrompt.isNullOrBlank()
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 2.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Row(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(MaterialTheme.colorScheme.primaryContainer)
+                                .border(
+                                    1.dp,
+                                    MaterialTheme.colorScheme.primary.copy(alpha = 0.6f),
+                                    RoundedCornerShape(12.dp),
+                                )
+                                .clickable { engine.askAiInstead(orbiToolsPrompt) }
+                                .padding(horizontal = 11.dp, vertical = 7.dp)
+                                .testTag("overlay_ask_ai_instead_button"),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(5.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.AutoAwesome,
+                                contentDescription = lang.t("Ask AI instead", "Kysy tekoälyltä"),
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(15.dp),
+                            )
+                            Text(
+                                text = lang.t("Ask AI instead", "Kysy AI:lta"),
+                                style = MaterialTheme.typography.labelMedium,
+                                color = MaterialTheme.colorScheme.primary,
+                            )
+                        }
+                        Text(
+                            text = lang.t("Handled locally by OrbiTools", "Suoritettu paikallisesti (OrbiTools)"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
+                        )
                     }
                 }
 
@@ -642,3 +766,89 @@ fun AssistChipOverlay(
         }
     }
 }
+
+@Composable
+private fun OverlayLiveStepsFeed(
+    steps: List<LiveStep>,
+    isScreenControlling: Boolean,
+    liveDotAlpha: Float,
+    modifier: Modifier = Modifier,
+) {
+    val scrollState = rememberScrollState()
+    LaunchedEffect(steps.size) {
+        scrollState.animateScrollTo(scrollState.maxValue)
+    }
+
+    val visibleSteps = steps.takeLast(5)
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(14.dp))
+            .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.65f))
+            .border(
+                width = 1.dp,
+                color = if (isScreenControlling) {
+                    MaterialTheme.colorScheme.primary.copy(alpha = 0.45f)
+                } else {
+                    MaterialTheme.colorScheme.outline.copy(alpha = 0.45f)
+                },
+                shape = RoundedCornerShape(14.dp),
+            )
+            .heightIn(max = 124.dp)
+            .verticalScroll(scrollState)
+            .padding(horizontal = 10.dp, vertical = 8.dp)
+            .testTag("overlay_live_steps_feed"),
+        verticalArrangement = Arrangement.spacedBy(5.dp),
+    ) {
+        visibleSteps.forEachIndexed { idx, step ->
+            val isCurrent = idx == visibleSteps.lastIndex
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp),
+            ) {
+                if (isCurrent) {
+                    if (isScreenControlling) {
+                        Icon(
+                            imageVector = Icons.Filled.TouchApp,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier
+                                .size(14.dp)
+                                .alpha(liveDotAlpha),
+                        )
+                    } else {
+                        Box(
+                            modifier = Modifier
+                                .size(8.dp)
+                                .alpha(liveDotAlpha)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary)
+                        )
+                    }
+                } else {
+                    Icon(
+                        imageVector = Icons.Filled.CheckCircle,
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.primary.copy(alpha = 0.72f),
+                        modifier = Modifier.size(13.dp),
+                    )
+                }
+                Text(
+                    text = step.label,
+                    style = if (isCurrent) {
+                        MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium)
+                    } else {
+                        MaterialTheme.typography.bodySmall
+                    },
+                    color = if (isCurrent) {
+                        MaterialTheme.colorScheme.onSurface
+                    } else {
+                        MaterialTheme.colorScheme.onSurfaceVariant
+                    },
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+            }
+        }
+    }
+}
+

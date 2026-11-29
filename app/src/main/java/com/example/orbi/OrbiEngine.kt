@@ -6,11 +6,13 @@ import android.os.Handler
 import android.os.Looper
 import com.example.orbi.core.Ask
 import com.example.orbi.core.Brain
+import com.example.orbi.core.BrainError
 import com.example.orbi.core.Chat
 import com.example.orbi.core.ChatStore
 import com.example.orbi.core.ClaudeBrain
 import com.example.orbi.core.CommandUsage
 import com.example.orbi.core.CommandUsageStore
+import com.example.orbi.core.CreditMonitor
 import com.example.orbi.core.CustomCommand
 import com.example.orbi.core.CustomCommandStore
 import com.example.orbi.core.Fast
@@ -18,6 +20,7 @@ import com.example.orbi.core.FastCommands
 import com.example.orbi.core.GeminiBrain
 import com.example.orbi.core.Lang
 import com.example.orbi.core.Models
+import com.example.orbi.core.MonthlyCreditSnapshot
 import com.example.orbi.core.NoteStore
 import com.example.orbi.core.OpenAiCompatBrain
 import com.example.orbi.core.PhoneTools
@@ -26,16 +29,22 @@ import com.example.orbi.core.Provider
 import com.example.orbi.core.QuickCommand
 import com.example.orbi.core.SpeechLearner
 import com.example.orbi.core.Turn
+import com.example.orbi.core.UsageBucket
+import com.example.orbi.core.VertexAuth
+import com.example.orbi.core.VertexConfig
 import com.example.orbi.core.VoiceText
 import com.example.orbi.core.WordToken
 import com.example.orbi.data.Prefs
 import com.example.orbi.data.SecureKeys
 import com.example.orbi.data.Settings
 import com.example.orbi.platform.AttachmentProcessor
+import com.example.orbi.platform.LocalLlmManager
+import com.example.orbi.platform.LocalLlmState
 import com.example.orbi.platform.OrbiAccessibilityService
 import com.example.orbi.platform.OrbiFloatingOverlay
 import com.example.orbi.platform.OrbiForegroundService
 import com.example.orbi.platform.OrbiNotification
+import com.example.orbi.platform.OrbiScreenIndicatorOverlay
 import com.example.orbi.platform.PhoneActions
 import com.example.orbi.platform.VoiceListener
 import com.example.orbi.platform.VoiceSpeaker
@@ -87,6 +96,8 @@ data class OrbiUiState(
     val confirmListening: Boolean = false,
     val status: String = "",
     val liveSteps: List<LiveStep> = emptyList(),
+    val isScreenControlling: Boolean = false,
+    val screenControlAction: String? = null,
     val activeTimers: List<ActiveTimer> = emptyList(),
     val queuedPrompts: List<QueuedPrompt> = emptyList(),
     val orb: OrbState = OrbState.READY,
@@ -99,6 +110,8 @@ data class OrbiUiState(
     val lastLearnedBanner: String? = null,
     val isAssistMode: Boolean = false,
     val currentAssistAnswer: String? = null,
+    val lastAnswerWasOrbiTools: Boolean = false,
+    val lastOrbiToolsPrompt: String? = null,
     val assistChatSaved: Boolean = false,
     val assistChatTitle: String? = null,
     val assistHasTurns: Boolean = false,
@@ -108,13 +121,19 @@ data class OrbiUiState(
     val hasGeminiKey2: Boolean = false,
     val hasOpenRouterKey: Boolean = false,
     val hasClaudeKey: Boolean = false,
+    val hasVertexAccount: Boolean = false,
     val geminiKey1Preview: String? = null,
     val geminiKey2Preview: String? = null,
     val openRouterKeyPreview: String? = null,
     val claudeKeyPreview: String? = null,
+    val vertexProjectPreview: String? = null,
     val keyTestBusy: Boolean = false,
     val keyTestMessage: String? = null,
     val keyTestOk: Boolean? = null,
+    val vertexTestBusy: Boolean = false,
+    val vertexTestMessage: String? = null,
+    val vertexTestOk: Boolean? = null,
+    val monthlyCredits: MonthlyCreditSnapshot = MonthlyCreditSnapshot(),
     val discoveredGeminiModels: List<String> = emptyList(),
     val discoveredOpenRouterFreeModels: List<String> = emptyList(),
     val providerModelsBusy: Boolean = false,
@@ -122,15 +141,21 @@ data class OrbiUiState(
     val providerModelsOk: Boolean? = null,
     val accessibilityEnabled: Boolean = false,
     val overlayGranted: Boolean = false,
+    val localLlm: LocalLlmState = LocalLlmState(),
 ) {
     val lang: Lang get() = settings.lang
     val isBusy: Boolean get() = orb == OrbState.THINKING
+    val hasAnyAiKey: Boolean
+        get() = hasGeminiKey1 || hasGeminiKey2 || hasOpenRouterKey || hasClaudeKey || hasVertexAccount
+    val isClaudeUsingVertex: Boolean
+        get() = (settings.claudeUseVertex && hasVertexAccount) || (!hasClaudeKey && hasVertexAccount)
     val hasActiveProviderKey: Boolean
         get() = when (settings.provider) {
             Provider.ORBI_TOOLS -> true
+            Provider.LOCAL -> settings.localAiEnabled && (localLlm.isDownloaded(settings.localModel) || localLlm.hasAnyModel)
             Provider.GEMINI -> if (settings.freeOnly) hasGeminiKey1 else (hasGeminiKey2 || hasGeminiKey1)
             Provider.OPENROUTER -> hasOpenRouterKey
-            Provider.CLAUDE -> hasClaudeKey
+            Provider.CLAUDE -> if (settings.claudeUseVertex) hasVertexAccount else (hasClaudeKey || hasVertexAccount)
         }
 }
 
@@ -149,12 +174,29 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
     private val speechLearner = SpeechLearner(File(app.filesDir, "speech_learning.json"))
     private val customCommandStore = CustomCommandStore(File(app.filesDir, "custom_commands.json"))
     private val commandUsageStore = CommandUsageStore(File(app.filesDir, "command_usage.json"))
+    private val creditMonitor = CreditMonitor(File(app.filesDir, "credit_usage.json"))
+    private val localLlm = LocalLlmManager(app)
     private val actions = PhoneActions(app, noteStore).apply {
-        onAppSwitched = {
+        onScreenControlStarted = { toolName, opensExternalApp ->
             scope.launch {
-                OrbiFloatingOverlay.dismiss(app)
-                setAssistMode(false)
+                val stepText = PhoneTools.step(toolName, _uiState.value.lang)
+                _uiState.update {
+                    it.copy(
+                        isScreenControlling = true,
+                        screenControlAction = stepText,
+                    )
+                }
+                OrbiScreenIndicatorOverlay.setActiveControl(app, true)
+                if ((opensExternalApp || !isAppInForeground) && !OrbiFloatingOverlay.isShowing) {
+                    autoOpenedOverlay = true
+                    OrbiFloatingOverlay.show(app, this@OrbiEngine, silentIfNoPermission = true)
+                }
             }
+        }
+        onBeforeScreenshot = {
+            OrbiScreenIndicatorOverlay.hideImmediately(app)
+            OrbiFloatingOverlay.dismiss(app)
+            autoOpenedOverlay = false
         }
         onTimerStarted = { seconds, label ->
             scope.launch {
@@ -187,12 +229,16 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
             hasGeminiKey2 = keys.has(Provider.GEMINI, 2),
             hasOpenRouterKey = keys.has(Provider.OPENROUTER, 1),
             hasClaudeKey = keys.has(Provider.CLAUDE, 1),
+            hasVertexAccount = keys.hasVertexServiceAccount(),
             geminiKey1Preview = keys.maskedPreview(Provider.GEMINI, 1),
             geminiKey2Preview = keys.maskedPreview(Provider.GEMINI, 2),
             openRouterKeyPreview = keys.maskedPreview(Provider.OPENROUTER, 1),
             claudeKeyPreview = keys.maskedPreview(Provider.CLAUDE, 1),
+            vertexProjectPreview = keys.vertexProjectPreview(),
+            monthlyCredits = creditMonitor.load(),
             accessibilityEnabled = OrbiAccessibilityService.isEnabled,
             overlayGranted = OrbiFloatingOverlay.canDraw(app),
+            localLlm = localLlm.state.value,
         )
     )
     val uiState: StateFlow<OrbiUiState> = _uiState.asStateFlow()
@@ -208,6 +254,7 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
     private var isConfirmMode: Boolean = false
     private var stoppedManually: Boolean = false
     private var isAppInForeground: Boolean = false
+    private var autoOpenedOverlay: Boolean = false
     private val timerJobs = mutableMapOf<String, Job>()
 
     private val silenceHandler = Handler(Looper.getMainLooper())
@@ -229,14 +276,32 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                 _uiState.update { it.copy(accessibilityEnabled = enabled) }
             }
         }
+        scope.launch {
+            localLlm.state.collect { llmState ->
+                _uiState.update { it.copy(localLlm = llmState) }
+            }
+        }
     }
 
     fun setAppInForeground(foreground: Boolean) {
         isAppInForeground = foreground
-        if (foreground) refreshPlatformStatus()
+        if (foreground) {
+            refreshPlatformStatus()
+            if (autoOpenedOverlay || (OrbiFloatingOverlay.isShowing && !_uiState.value.isAssistMode)) {
+                autoOpenedOverlay = false
+                OrbiFloatingOverlay.dismiss(app)
+            }
+        } else {
+            val snap = _uiState.value
+            if ((snap.isBusy || snap.isScreenControlling) && !OrbiFloatingOverlay.isShowing) {
+                autoOpenedOverlay = true
+                OrbiFloatingOverlay.show(app, this, silentIfNoPermission = true)
+            }
+        }
     }
 
     fun refreshPlatformStatus() {
+        localLlm.refreshDownloadedFiles()
         val customs = customCommandStore.all()
         val lang = _uiState.value.lang
         _uiState.update {
@@ -247,6 +312,7 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                 learnedCorrections = speechLearner.all(),
                 customCommands = customs,
                 rankedQuickCommands = commandUsageStore.rankedCommands(customs, lang),
+                monthlyCredits = creditMonitor.load(),
             )
         }
     }
@@ -375,10 +441,68 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
     // ---- Settings & Keys ----
 
     fun updateSettings(newSettings: Settings) {
-        prefs.save(newSettings)
-        _uiState.update { it.copy(settings = newSettings) }
-        refreshRankedCommands(newSettings.lang)
-        if (!newSettings.handsFreeConfirm) stopConfirmListening()
+        val prev = _uiState.value.settings
+        var finalSettings = newSettings
+        if (!finalSettings.localAiEnabled && prev.localAiEnabled) {
+            localLlm.unload()
+            if (finalSettings.provider == Provider.LOCAL) {
+                finalSettings = finalSettings.copy(provider = Provider.ORBI_TOOLS)
+            }
+        } else if (finalSettings.localUseGpu != prev.localUseGpu && localLlm.state.value.isLoaded) {
+            localLlm.unload()
+        } else if (finalSettings.localAutoUnloadMinutes == 0 &&
+            prev.localAutoUnloadMinutes != 0 &&
+            localLlm.state.value.isLoaded &&
+            !localLlm.state.value.isGenerating
+        ) {
+            localLlm.unload()
+        }
+        prefs.save(finalSettings)
+        _uiState.update { it.copy(settings = finalSettings) }
+        refreshRankedCommands(finalSettings.lang)
+        if (!finalSettings.handsFreeConfirm) stopConfirmListening()
+    }
+
+    // ---- On-Device Local AI Controls ----
+
+    fun setLocalAiEnabled(enabled: Boolean) {
+        val current = _uiState.value.settings
+        val updated = if (!enabled && current.provider == Provider.LOCAL) {
+            current.copy(localAiEnabled = false, provider = Provider.ORBI_TOOLS)
+        } else {
+            current.copy(localAiEnabled = enabled)
+        }
+        updateSettings(updated)
+        if (!enabled) localLlm.unload()
+    }
+
+    fun downloadLocalModel(modelId: String) {
+        localLlm.downloadModel(modelId, _uiState.value.lang)
+    }
+
+    fun cancelLocalDownload() {
+        localLlm.cancelDownload()
+    }
+
+    fun importLocalModelUri(uri: Uri) {
+        localLlm.importModelFromUri(uri, _uiState.value.lang) { ok ->
+            if (ok) {
+                updateSettings(
+                    _uiState.value.settings.copy(
+                        localModel = Models.LOCAL_IMPORTED_ID,
+                        localAiEnabled = true,
+                    )
+                )
+            }
+        }
+    }
+
+    fun deleteLocalModel(modelId: String) {
+        localLlm.deleteModel(modelId, _uiState.value.lang)
+    }
+
+    fun unloadLocalModel() {
+        localLlm.unload()
     }
 
     fun saveKey(provider: Provider, value: String, index: Int = 1) {
@@ -408,6 +532,145 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                 )
             }
         )
+    }
+
+    fun saveVertexServiceAccountJson(rawJson: String) {
+        val lang = _uiState.value.lang
+        val clean = rawJson.trim()
+        if (clean.isEmpty()) {
+            keys.setVertexServiceAccountJson("")
+            val updatedSettings = _uiState.value.settings.copy(claudeUseVertex = false)
+            prefs.save(updatedSettings)
+            _uiState.update {
+                it.copy(
+                    settings = updatedSettings,
+                    hasVertexAccount = false,
+                    vertexProjectPreview = null,
+                    vertexTestMessage = lang.t(
+                        "Vertex AI credentials removed.",
+                        "Vertex AI -tunnukset poistettu.",
+                    ),
+                    vertexTestOk = null,
+                )
+            }
+            return
+        }
+        val parsed = VertexAuth.parseAndValidate(clean, lang)
+        if (parsed.isFailure) {
+            _uiState.update {
+                it.copy(
+                    vertexTestBusy = false,
+                    vertexTestOk = false,
+                    vertexTestMessage = parsed.exceptionOrNull()?.message
+                        ?: lang.t("Invalid Service Account JSON.", "Virheellinen Service Account JSON."),
+                )
+            }
+            return
+        }
+        val acct = parsed.getOrThrow()
+        keys.setVertexServiceAccountJson(clean)
+        val nextSettings = _uiState.value.settings.copy(claudeUseVertex = true)
+        prefs.save(nextSettings)
+        _uiState.update {
+            it.copy(
+                settings = nextSettings,
+                hasVertexAccount = true,
+                vertexProjectPreview = acct.projectId,
+                vertexTestBusy = false,
+                vertexTestOk = true,
+                vertexTestMessage = lang.t(
+                    "Encrypted & saved for project \"${acct.projectId}\". Claude now routes via Vertex AI.",
+                    "Salattu ja tallennettu projektille \"${acct.projectId}\". Claude käyttää nyt Vertex AI:ta.",
+                ),
+            )
+        }
+    }
+
+    fun importVertexServiceAccountUri(uri: Uri) {
+        val lang = _uiState.value.lang
+        scope.launch {
+            val loaded = withContext(Dispatchers.IO) {
+                runCatching {
+                    val bytes = app.contentResolver.openInputStream(uri)?.use { input ->
+                        val out = java.io.ByteArrayOutputStream()
+                        val buf = ByteArray(4096)
+                        var total = 0
+                        while (true) {
+                            val r = input.read(buf)
+                            if (r <= 0) break
+                            total += r
+                            if (total > 65_536) {
+                                throw IllegalArgumentException(
+                                    lang.t("JSON file is too large (max 64 KB).", "JSON-tiedosto on liian suuri (maks 64 Kt).")
+                                )
+                            }
+                            out.write(buf, 0, r)
+                        }
+                        out.toByteArray()
+                    } ?: throw IllegalArgumentException(
+                        lang.t("Could not read selected file.", "Valittua tiedostoa ei voitu lukea.")
+                    )
+                    bytes.toString(Charsets.UTF_8)
+                }
+            }
+            loaded.onSuccess { jsonText ->
+                saveVertexServiceAccountJson(jsonText)
+            }.onFailure { err ->
+                _uiState.update {
+                    it.copy(
+                        vertexTestBusy = false,
+                        vertexTestOk = false,
+                        vertexTestMessage = err.message ?: lang.t("Failed to import JSON.", "JSON-tuonti epäonnistui."),
+                    )
+                }
+            }
+        }
+    }
+
+    fun testVertexCredentials() {
+        val s = _uiState.value.settings
+        val lang = s.lang
+        val rawJson = keys.getVertexServiceAccountJson()
+        if (rawJson.isBlank()) {
+            _uiState.update {
+                it.copy(
+                    vertexTestBusy = false,
+                    vertexTestOk = false,
+                    vertexTestMessage = lang.t(
+                        "Import or paste a Google Cloud Service Account JSON first.",
+                        "Tuo tai liitä Google Cloud Service Account JSON ensin.",
+                    ),
+                )
+            }
+            return
+        }
+        _uiState.update {
+            it.copy(
+                vertexTestBusy = true,
+                vertexTestOk = null,
+                vertexTestMessage = lang.t(
+                    "Testing Google Cloud Vertex AI authentication…",
+                    "Testataan Google Cloud Vertex AI -todennusta…",
+                ),
+            )
+        }
+        scope.launch {
+            val result = withContext(Dispatchers.IO) {
+                VertexAuth.testCredentials(rawJson, s.vertexRegion, lang)
+            }
+            _uiState.update {
+                it.copy(
+                    vertexTestBusy = false,
+                    vertexTestOk = result.ok,
+                    vertexTestMessage = result.message,
+                )
+            }
+        }
+    }
+
+    fun resetMonthlyCreditCounter() {
+        val fresh = creditMonitor.resetCurrentMonth()
+        _uiState.update { it.copy(monthlyCredits = fresh) }
     }
 
     fun testGeminiKeyAndFetchModels(index: Int = 0) {
@@ -520,6 +783,7 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
         val current = _uiState.value.settings
         val updated = when (provider) {
             Provider.ORBI_TOOLS -> current.copy(provider = Provider.ORBI_TOOLS)
+            Provider.LOCAL -> current.copy(provider = Provider.LOCAL, localModel = modelId.trim(), localAiEnabled = true)
             Provider.GEMINI -> current.copy(provider = Provider.GEMINI, geminiModel = modelId.trim())
             Provider.OPENROUTER -> current.copy(provider = Provider.OPENROUTER, openRouterModel = modelId.trim())
             Provider.CLAUDE -> current.copy(provider = Provider.CLAUDE, claudeModel = modelId.trim())
@@ -912,18 +1176,46 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
         }
     }
 
-    fun send(raw: String, spoken: Boolean, attachments: List<PromptAttachment> = emptyList()) {
+    fun askAiInstead(prompt: String) {
+        val clean = prompt.trim()
+        if (clean.isEmpty()) return
+        stop()
+        send(clean, spoken = false, bypassFastCommands = true, forceAi = true)
+    }
+
+    fun send(
+        raw: String,
+        spoken: Boolean,
+        attachments: List<PromptAttachment> = emptyList(),
+        bypassFastCommands: Boolean = false,
+        forceAi: Boolean = false,
+    ) {
         val text = raw.trim()
         val snapshot = _uiState.value
         if (text.isEmpty() && attachments.isEmpty()) return
 
         val inAssist = snapshot.isAssistMode
-        val matchedCustom = if (attachments.isEmpty()) customCommandStore.match(text) else null
+        val matchedCustom = if (!bypassFastCommands && attachments.isEmpty()) customCommandStore.match(text) else null
         val effectiveText = matchedCustom?.sentence ?: text
-        val fast = if (attachments.isEmpty()) FastCommands.parse(effectiveText) else null
-        if (fast == Fast.NewChat) {
+        val parsedFast = if (!bypassFastCommands && attachments.isEmpty()) FastCommands.parse(effectiveText) else null
+        if (parsedFast == Fast.NewChat) {
             if (inAssist) detachAssistChat() else newChat()
             return
+        }
+
+        // Smart fallback: if OrbiTools guessed open_app("...") for something that is NOT an installed app
+        // or known site, and an AI provider (cloud or Local AI assist) is active, hand it to AI instead of failing!
+        val hasLocalSmartAssist = snapshot.settings.localAiEnabled &&
+            snapshot.settings.localAssistOrbiTools &&
+            localLlm.firstAvailableModelId() != null
+        val fast = if (parsedFast is Fast.Tool &&
+            parsedFast.name == "open_app" &&
+            (snapshot.settings.provider != Provider.ORBI_TOOLS || hasLocalSmartAssist)
+        ) {
+            val targetName = parsedFast.args["name"]?.toString().orEmpty()
+            if (actions.canOpenAppOrSite(targetName)) parsedFast else null
+        } else {
+            parsedFast
         }
 
         // Track instant command usage so New Chat and the popup show most-used commands first
@@ -968,6 +1260,8 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                     status = initialStep,
                     liveSteps = listOf(LiveStep(initialStep)),
                     currentAssistAnswer = null,
+                    lastAnswerWasOrbiTools = false,
+                    lastOrbiToolsPrompt = null,
                     assistHasTurns = true,
                 )
             }
@@ -978,6 +1272,8 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                     status = initialStep,
                     liveSteps = listOf(LiveStep(initialStep)),
                     currentAssistAnswer = null,
+                    lastAnswerWasOrbiTools = false,
+                    lastOrbiToolsPrompt = null,
                 )
             }
         }
@@ -1006,7 +1302,7 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                         } else {
                             lang.t("No active Orbi timers to cancel.", "Ei aktiivisia Orbi-ajastimia peruttavaksi.")
                         }
-                        deliverAnswer(msg, "OrbiTools", spoken, thinking = null, steps = emptyList(), inAssist = inAssist)
+                        deliverAnswer(msg, "OrbiTools", spoken, thinking = null, steps = emptyList(), inAssist = inAssist, sourcePrompt = text)
                     }
 
                     is Fast.Delayed -> {
@@ -1020,7 +1316,7 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                             "Scheduled \"${fast.label}\" in $dur.",
                             "Ajastettu \"${fast.label}\" ($dur päästä).",
                         )
-                        deliverAnswer(msg, "OrbiTools", spoken, thinking = null, steps = listOf(msg), inAssist = inAssist)
+                        deliverAnswer(msg, "OrbiTools", spoken, thinking = null, steps = listOf(msg), inAssist = inAssist, sourcePrompt = text)
                     }
 
                     is Fast.Chain -> {
@@ -1045,55 +1341,49 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                         }
 
                         var pendingAppReady = false
-                        var everOpenedApp = false
                         var openedPkg: String? = null
                         var lastStepName = ""
-                        actions.deferAppSwitchCallback = true
-                        try {
-                            for (stepTool in orderedSteps) {
-                                if (stepTool.name == "wait") {
-                                    val secs = ((stepTool.args["seconds"] as? Number)?.toInt() ?: 2).coerceIn(1, 60)
-                                    pushStep(lang.t("Waiting ${secs}s…", "Odotetaan ${secs} s…"))
-                                    delay(secs * 1000L)
-                                    results.add(lang.t("Waited ${secs}s.", "Odotettiin ${secs} s."))
-                                    lastStepName = "wait"
-                                    continue
-                                }
-
-                                // Real event-driven app-ready detection via Accessibility Service:
-                                // waits until the launched app is actually open & past its splash screen
-                                // (fast ~400ms if warm, up to 8.5s if cold-starting), with fallback if Accessibility is off.
-                                if (pendingAppReady && lastStepName != "wait" &&
-                                    stepTool.name in setOf("media_control", "tap_screen", "scroll_screen", "read_screen")
-                                ) {
-                                    pushStep(lang.t("Waiting for app to open…", "Odotetaan sovelluksen avautumista…"))
-                                    if (OrbiAccessibilityService.isEnabled && !openedPkg.isNullOrBlank()) {
-                                        OrbiAccessibilityService.awaitAppReady(openedPkg, timeoutMs = 8500L)
-                                    } else {
-                                        delay(2200L)
-                                    }
-                                    pendingAppReady = false
-                                }
-
-                                val stepLabel = PhoneTools.step(stepTool.name, lang)
-                                pushStep(stepLabel)
-                                val argsJson = JSONObject().apply {
-                                    stepTool.args.forEach { (k, v) -> put(k, v) }
-                                }
-                                val res = withContext(Dispatchers.IO) { actions.run(stepTool.name, argsJson) }
-                                results.add(res)
-                                if (stepTool.name == "open_app" || stepTool.name == "open_website") {
-                                    pendingAppReady = true
-                                    everOpenedApp = true
-                                    openedPkg = if (stepTool.name == "open_app") actions.lastOpenedPackage else null
-                                }
-                                lastStepName = stepTool.name
+                        for (stepTool in orderedSteps) {
+                            if (stepTool.name == "wait") {
+                                val secs = ((stepTool.args["seconds"] as? Number)?.toInt() ?: 2).coerceIn(1, 60)
+                                pushStep(lang.t("Waiting ${secs}s…", "Odotetaan ${secs} s…"))
+                                delay(secs * 1000L)
+                                results.add(lang.t("Waited ${secs}s.", "Odotettiin ${secs} s."))
+                                lastStepName = "wait"
+                                continue
                             }
-                        } finally {
-                            actions.deferAppSwitchCallback = false
-                        }
-                        if (everOpenedApp) {
-                            actions.onAppSwitched?.invoke()
+
+                            // Real event-driven app-ready detection via Accessibility Service:
+                            // waits until the launched app is actually open & past its splash screen
+                            // (fast ~400ms if warm, up to 8.5s if cold-starting), with fallback if Accessibility is off.
+                            if (pendingAppReady && lastStepName != "wait" &&
+                                stepTool.name in setOf(
+                                    "media_control", "tap_screen", "long_press_screen",
+                                    "type_text", "paste_text", "clear_text_field",
+                                    "scroll_screen", "swipe_screen", "read_screen",
+                                )
+                            ) {
+                                pushStep(lang.t("Waiting for app to open…", "Odotetaan sovelluksen avautumista…"))
+                                if (OrbiAccessibilityService.isEnabled && !openedPkg.isNullOrBlank()) {
+                                    OrbiAccessibilityService.awaitAppReady(openedPkg, timeoutMs = 8500L)
+                                } else {
+                                    delay(2200L)
+                                }
+                                pendingAppReady = false
+                            }
+
+                            val stepLabel = PhoneTools.step(stepTool.name, lang)
+                            pushStep(stepLabel)
+                            val argsJson = JSONObject().apply {
+                                stepTool.args.forEach { (k, v) -> put(k, v) }
+                            }
+                            val res = withContext(Dispatchers.IO) { actions.run(stepTool.name, argsJson) }
+                            results.add(res)
+                            if (stepTool.name == "open_app" || stepTool.name == "open_website") {
+                                pendingAppReady = true
+                                openedPkg = if (stepTool.name == "open_app") actions.lastOpenedPackage else null
+                            }
+                            lastStepName = stepTool.name
                         }
                         _uiState.update { it.copy(notes = noteStore.all()) }
                         deliverAnswer(
@@ -1103,6 +1393,7 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                             thinking = null,
                             steps = recordedSteps.toList(),
                             inAssist = inAssist,
+                            sourcePrompt = text,
                         )
                     }
 
@@ -1121,25 +1412,139 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                             thinking = null,
                             steps = recordedSteps.toList(),
                             inAssist = inAssist,
+                            sourcePrompt = text,
                         )
                     }
 
-                    else -> if (_uiState.value.settings.provider == Provider.ORBI_TOOLS) {
-                        val hint = if (attachments.isNotEmpty()) {
-                            lang.t(
-                                "OrbiTools runs local phone commands only and cannot inspect photos or files. Switch to Gemini, OpenRouter, or Claude in the model picker.",
-                                "OrbiTools käyttää vain paikallisia työkaluja eikä voi tutkia kuvia tai tiedostoja. Vaihda Gemini-, OpenRouter- tai Claude-malliin mallivalikosta.",
-                            )
+                    else -> {
+                        val currentSettings = _uiState.value.settings
+                        val useLocalDirectly = currentSettings.provider == Provider.LOCAL && !forceAi
+                        val useLocalForOrbiTools = currentSettings.provider == Provider.ORBI_TOOLS &&
+                            !forceAi &&
+                            attachments.isEmpty() &&
+                            currentSettings.localAiEnabled &&
+                            currentSettings.localAssistOrbiTools &&
+                            localLlm.firstAvailableModelId() != null
+
+                        if (useLocalDirectly || useLocalForOrbiTools) {
+                            if (!currentSettings.localAiEnabled) {
+                                val offMsg = lang.t(
+                                    "On-Device Local AI is currently switched OFF (0 MB RAM). Turn it on in Settings → AI & Phone → On-Device Local AI, or pick another model.",
+                                    "Paikallinen AI on nyt POIS päältä (0 Mt RAM). Kytke se päälle Asetukset → AI & Puhelin → Paikallinen AI -kohdasta tai vaihda mallia.",
+                                )
+                                deliverAnswer(offMsg, "Local AI", spoken, thinking = null, steps = emptyList(), inAssist = inAssist, sourcePrompt = text)
+                            } else if (attachments.isNotEmpty() && effectiveText.isBlank()) {
+                                val attachHint = lang.t(
+                                    "On-device Local AI handles text and phone commands only. Tap \"Ask AI\" or switch to Gemini/Claude to analyze photos or files.",
+                                    "Paikallinen AI käsittelee vain tekstiä ja puhelinkomentoja. Napauta \"Kysy AI:lta\" tai vaihda Gemini/Claude-malliin kuvien ja tiedostojen analysointiin.",
+                                )
+                                deliverAnswer(attachHint, "Local AI", spoken, thinking = null, steps = emptyList(), inAssist = inAssist, sourcePrompt = text)
+                            } else {
+                                val chosenLocalId = if (localLlm.hasModelFile(currentSettings.localModel)) {
+                                    currentSettings.localModel
+                                } else {
+                                    localLlm.firstAvailableModelId()
+                                }
+                                if (chosenLocalId == null) {
+                                    val missingMsg = lang.t(
+                                        "No offline model downloaded yet. Open Settings → AI & Phone → On-Device Local AI to download Qwen3 0.6B (free) or import a .litertlm file.",
+                                        "Offline-mallia ei ole vielä ladattu. Avaa Asetukset → AI & Puhelin → Paikallinen AI ladataksesi ilmaisen Qwen3 0.6B -mallin tai tuodaksesi .litertlm-tiedoston.",
+                                    )
+                                    deliverAnswer(missingMsg, "Local AI", spoken, thinking = null, steps = emptyList(), inAssist = inAssist, sourcePrompt = text)
+                                } else {
+                                    val reply = localLlm.respond(
+                                        ask = Ask(
+                                            history = history,
+                                            text = effectiveText,
+                                            spoken = spoken,
+                                            lang = lang,
+                                            notes = noteStore.all(),
+                                            accessibilityEnabled = OrbiAccessibilityService.isEnabled,
+                                            summaryVoice = currentSettings.voiceSummaryOnly,
+                                            onStep = { stepText ->
+                                                scope.launch { pushStep(stepText) }
+                                            },
+                                        ),
+                                        modelId = chosenLocalId,
+                                        useGpu = currentSettings.localUseGpu,
+                                        autoUnloadMinutes = currentSettings.localAutoUnloadMinutes,
+                                        tools = actions,
+                                    )
+                                    _uiState.update {
+                                        it.copy(
+                                            sessionRequests = it.sessionRequests + 1,
+                                            sessionTokens = it.sessionTokens + reply.usage.totalTokens,
+                                            notes = noteStore.all(),
+                                        )
+                                    }
+                                    deliverAnswer(
+                                        reply = reply.text,
+                                        modelLabel = Models.badgeLabel(chosenLocalId),
+                                        spoken = spoken,
+                                        thinking = reply.thinking,
+                                        steps = recordedSteps.toList(),
+                                        inAssist = inAssist,
+                                        sourcePrompt = text,
+                                    )
+                                }
+                            }
                         } else {
-                            lang.t(
-                                "OrbiTools runs local phone commands only (no AI quota).\nTry: \"volume 30 and pause music\", \"mute in 10 minutes\", \"100 km to miles\", \"20% off 85\", \"flashlight on\", \"clipboard\", \"open wifi settings\", \"flip a coin\", \"roll d20\", \"timer 5 minutes\", \"alarm 07:30\", \"battery\", \"remember ...\", or \"open Spotify\".",
-                                "OrbiTools käyttää vain paikallisia työkaluja (ei AI-kiintiötä).\nKokeile: \"äänenvoimakkuus 30 ja tauko\", \"mykistä 10 minuutin päästä\", \"100 km maileiksi\", \"20% alennusta 85\", \"taskulamppu päälle\", \"leikepöytä\", \"avaa wifi asetukset\", \"heitä kolikkoa\", \"heitä noppaa\", \"ajastin 5 min\", \"herätys 07:30\", \"akku\" tai \"avaa Spotify\".",
-                            )
-                        }
-                        deliverAnswer(hint, "OrbiTools", spoken, thinking = null, steps = emptyList(), inAssist = inAssist)
-                    } else {
-                        val brain = buildBrain()
-                        val s = _uiState.value.settings
+                            val targetProvider: Provider? = when {
+                                forceAi && (currentSettings.provider == Provider.ORBI_TOOLS || currentSettings.provider == Provider.LOCAL) ->
+                                    firstConfiguredAiProvider()
+                                currentSettings.provider != Provider.ORBI_TOOLS && currentSettings.provider != Provider.LOCAL ->
+                                    currentSettings.provider
+                                else -> null
+                            }
+                            if (targetProvider == null) {
+                                val hint = if (forceAi) {
+                                    lang.t(
+                                        "No cloud AI API key is configured yet. Add a free Gemini, OpenRouter, or Claude key in Settings to redirect prompts to cloud AI.",
+                                        "Pilvi-AI-avainta ei ole vielä asetettu. Lisää ilmainen Gemini-, OpenRouter- tai Claude-avain Asetuksissa käyttääksesi pilvitekoälyä.",
+                                    )
+                                } else if (attachments.isNotEmpty()) {
+                                    lang.t(
+                                        "OrbiTools runs local phone commands only and cannot inspect photos or files. Switch to Gemini, OpenRouter, or Claude in the model picker.",
+                                        "OrbiTools käyttää vain paikallisia työkaluja eikä voi tutkia kuvia tai tiedostoja. Vaihda Gemini-, OpenRouter- tai Claude-malliin mallivalikosta.",
+                                    )
+                                } else {
+                                    lang.t(
+                                        "OrbiTools runs local phone commands only (no AI quota).\nTry: \"volume 30 and pause music\", \"mute in 10 minutes\", \"100 km to miles\", \"20% off 85\", \"flashlight on\", \"clipboard\", \"open wifi settings\", \"flip a coin\", \"roll d20\", \"timer 5 minutes\", \"alarm 07:30\", \"battery\", \"remember ...\", or \"open Spotify\".\nTip: You can also enable free On-Device Local AI in Settings → AI & Phone.",
+                                        "OrbiTools käyttää vain paikallisia työkaluja (ei AI-kiintiötä).\nKokeile: \"äänenvoimakkuus 30 ja tauko\", \"mykistä 10 minuutin päästä\", \"100 km maileiksi\", \"20% alennusta 85\", \"taskulamppu päälle\", \"leikepöytä\", \"avaa wifi asetukset\", \"heitä kolikkoa\", \"heitä noppaa\", \"ajastin 5 min\", \"herätys 07:30\", \"akku\" tai \"avaa Spotify\".\nVinkki: Voit myös ottaa ilmaisen paikallisen AI:n käyttöön Asetukset → AI & Puhelin -välilehdellä.",
+                                    )
+                                }
+                                deliverAnswer(hint, "OrbiTools", spoken, thinking = null, steps = emptyList(), inAssist = inAssist, sourcePrompt = text)
+                            } else {
+                                var s = currentSettings
+                            var bucket = resolveUsageBucket(s, targetProvider)
+                            val isGoogleCloudBilled = bucket == UsageBucket.VERTEX_CLAUDE || bucket == UsageBucket.GEMINI_PAID
+                            val currentMonthCredits = creditMonitor.load()
+                            if (isGoogleCloudBilled && s.enforceCreditCap &&
+                                currentMonthCredits.googleCloudTotalUsd >= s.monthlyCreditBudgetUsd.toDouble()
+                            ) {
+                                val budgetStr = CreditMonitor.formatUsd(s.monthlyCreditBudgetUsd.toDouble())
+                                val spentStr = CreditMonitor.formatUsd(currentMonthCredits.googleCloudTotalUsd)
+                                if (s.autoFallbackToFreeOnCap) {
+                                    setFreeOnly(true)
+                                    s = _uiState.value.settings
+                                    bucket = resolveUsageBucket(s, targetProvider)
+                                    addNote(
+                                        lang.t(
+                                            "Monthly Google Cloud credit cap reached (~$spentStr / $budgetStr) — automatically switched to Free models.",
+                                            "Kuukauden Google Cloud -krediittiraja täynnä (~$spentStr / $budgetStr) — vaihdettiin automaattisesti ilmaisiin malleihin.",
+                                        )
+                                    )
+                                } else {
+                                    throw BrainError(
+                                        lang.t(
+                                            "Monthly Google Cloud credit cap reached (~$spentStr / $budgetStr). Switch to Free mode or raise the limit in Usage & Limits.",
+                                            "Kuukauden Google Cloud -krediittiraja täynnä (~$spentStr / $budgetStr). Vaihda ilmaistilaan tai nosta rajaa Käyttö & rajat -näkymässä.",
+                                        )
+                                    )
+                                }
+                            }
+
+                            val brain = buildBrain(targetProvider)
                         if (attachments.isNotEmpty()) {
                             pushStep(lang.t("Reading attachment(s)…", "Luetaan liitteitä…"))
                         }
@@ -1168,21 +1573,50 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                             )
                         }
                         val estTokens = (history.sumOf { it.text.length } + effectiveText.length + reply.text.length) / 4
+                        val reportedTokens = if (reply.usage.totalTokens > 0) reply.usage.totalTokens else estTokens
+                        var updatedCredits = creditMonitor.record(
+                            bucket = bucket,
+                            modelId = reply.model,
+                            usage = reply.usage,
+                            fallbackTokens = estTokens,
+                        )
+                        if ((bucket == UsageBucket.VERTEX_CLAUDE || bucket == UsageBucket.GEMINI_PAID) &&
+                            !updatedCredits.warned80Pct &&
+                            updatedCredits.googleCloudTotalUsd >= s.monthlyCreditBudgetUsd.toDouble() * 0.80
+                        ) {
+                            updatedCredits = creditMonitor.markWarned80Pct()
+                            val spentStr = CreditMonitor.formatUsd(updatedCredits.googleCloudTotalUsd)
+                            val budgetStr = CreditMonitor.formatUsd(s.monthlyCreditBudgetUsd.toDouble())
+                            addNote(
+                                lang.t(
+                                    "Heads-up: estimated Google Cloud credit usage reached 80% (~$spentStr / $budgetStr this month).",
+                                    "Huomio: arvioitu Google Cloud -krediittien käyttö saavutti 80 % (~$spentStr / $budgetStr tässä kuussa).",
+                                )
+                            )
+                        }
                         _uiState.update {
                             it.copy(
                                 sessionRequests = it.sessionRequests + 1,
-                                sessionTokens = it.sessionTokens + estTokens,
+                                sessionTokens = it.sessionTokens + reportedTokens,
+                                monthlyCredits = updatedCredits,
                                 notes = noteStore.all(),
                             )
                         }
-                        deliverAnswer(
-                            reply = reply.text,
-                            modelLabel = Models.badgeLabel(reply.model),
-                            spoken = spoken,
-                            thinking = reply.thinking,
-                            steps = recordedSteps.toList(),
-                            inAssist = inAssist,
-                        )
+                        val badge = if (bucket == UsageBucket.VERTEX_CLAUDE) {
+                            "${Models.shortLabel(reply.model)} · Vertex"
+                        } else {
+                            Models.badgeLabel(reply.model)
+                        }
+                                deliverAnswer(
+                                    reply = reply.text,
+                                    modelLabel = badge,
+                                    spoken = spoken,
+                                    thinking = reply.thinking,
+                                    steps = recordedSteps.toList(),
+                                    inAssist = inAssist,
+                                )
+                            }
+                        }
                     }
                 }
             } catch (e: CancellationException) {
@@ -1193,7 +1627,15 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                 _uiState.update { it.copy(currentAssistAnswer = errText) }
                 updateOrb(OrbState.READY)
             } finally {
-                _uiState.update { it.copy(status = "", liveSteps = emptyList()) }
+                OrbiScreenIndicatorOverlay.setActiveControl(app, false)
+                _uiState.update {
+                    it.copy(
+                        status = "",
+                        liveSteps = emptyList(),
+                        isScreenControlling = false,
+                        screenControlAction = null,
+                    )
+                }
                 if (_uiState.value.orb == OrbState.THINKING) {
                     updateOrb(OrbState.READY)
                 }
@@ -1221,13 +1663,17 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
         stoppedManually = true
         stopConfirmListening()
         silenceHandler.removeCallbacks(silenceRunnable)
+        localLlm.cancelActiveGeneration()
         activeJob?.cancel()
         speaker.stop()
         listener.cancel()
+        OrbiScreenIndicatorOverlay.setActiveControl(app, false)
         _uiState.update {
             it.copy(
                 status = "",
                 liveSteps = emptyList(),
+                isScreenControlling = false,
+                screenControlAction = null,
                 queuedPrompts = emptyList(),
                 rmsLevel = 0f,
             )
@@ -1255,7 +1701,7 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
         isConfirmMode = false
         _uiState.update {
             it.copy(
-                currentAssistAnswer = if (it.isAssistMode) null else it.currentAssistAnswer,
+                currentAssistAnswer = if (it.isAssistMode || OrbiFloatingOverlay.isShowing) null else it.currentAssistAnswer,
                 status = it.lang.t("Listening…", "Kuunnellaan…"),
                 lastLearnedBanner = null,
                 draftTokens = emptyList(),
@@ -1408,6 +1854,7 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
         thinking: String?,
         steps: List<String>,
         inAssist: Boolean = false,
+        sourcePrompt: String? = null,
     ) {
         val s = _uiState.value.settings
         val split = VoiceText.split(reply)
@@ -1417,6 +1864,8 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
         ).joinToString("\n\n").ifBlank { null }
 
         val textToShow = split.shown.ifBlank { s.lang.t("(no answer)", "(ei vastausta)") }
+        val isOrbiTools = modelLabel.equals("OrbiTools", ignoreCase = true) ||
+            modelLabel.contains("Local", ignoreCase = true)
         val assistantTurn = Turn(
             role = "assistant",
             text = textToShow,
@@ -1431,6 +1880,8 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
             _uiState.update {
                 it.copy(
                     currentAssistAnswer = if (it.isAssistMode) textToShow else null,
+                    lastAnswerWasOrbiTools = isOrbiTools,
+                    lastOrbiToolsPrompt = if (isOrbiTools) sourcePrompt else null,
                     assistHasTurns = assistTurns.any { t -> t.role == "user" },
                 )
             }
@@ -1439,12 +1890,14 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                 it.copy(
                     turns = it.turns + assistantTurn,
                     currentAssistAnswer = textToShow,
+                    lastAnswerWasOrbiTools = isOrbiTools,
+                    lastOrbiToolsPrompt = if (isOrbiTools) sourcePrompt else null,
                 )
             }
         }
         updateOrb(OrbState.READY)
 
-        if (!isAppInForeground && !_uiState.value.isAssistMode && !inAssist) {
+        if (!isAppInForeground && !_uiState.value.isAssistMode && !inAssist && !OrbiFloatingOverlay.isShowing) {
             OrbiNotification.showAnswer(app, textToShow, s.lang, isInteractive = true)
         }
 
@@ -1481,9 +1934,27 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
             keys.get(Provider.GEMINI, 2).ifBlank { keys.get(Provider.GEMINI, 1) }
         }
 
-    private fun buildBrain(): Brain {
+    private fun shouldRouteClaudeViaVertex(s: Settings): Boolean =
+        (s.claudeUseVertex && keys.hasVertexServiceAccount()) ||
+            (!keys.has(Provider.CLAUDE, 1) && keys.hasVertexServiceAccount())
+
+    private fun firstConfiguredAiProvider(): Provider? = when {
+        keys.has(Provider.GEMINI, 1) || keys.has(Provider.GEMINI, 2) -> Provider.GEMINI
+        keys.has(Provider.OPENROUTER, 1) -> Provider.OPENROUTER
+        keys.has(Provider.CLAUDE, 1) || keys.hasVertexServiceAccount() -> Provider.CLAUDE
+        else -> null
+    }
+
+    private fun resolveUsageBucket(s: Settings, providerOverride: Provider? = null): UsageBucket =
+        when (providerOverride ?: s.provider) {
+            Provider.CLAUDE -> if (shouldRouteClaudeViaVertex(s)) UsageBucket.VERTEX_CLAUDE else UsageBucket.ANTHROPIC_DIRECT
+            Provider.GEMINI -> if (!s.freeOnly && keys.has(Provider.GEMINI, 2)) UsageBucket.GEMINI_PAID else UsageBucket.FREE_TIER
+            else -> UsageBucket.FREE_TIER
+        }
+
+    private fun buildBrain(providerOverride: Provider? = null): Brain {
         val s = _uiState.value.settings
-        return when (s.provider) {
+        return when (providerOverride ?: s.provider) {
             Provider.GEMINI -> GeminiBrain(
                 apiKey = activeGeminiKey(s),
                 model = s.geminiModel,
@@ -1496,11 +1967,20 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                 model = s.openRouterModel,
                 tools = actions,
             )
-            else -> ClaudeBrain(
-                apiKey = keys.get(Provider.CLAUDE, 1),
-                model = s.claudeModel,
-                tools = actions,
-            )
+            else -> {
+                val useVertex = shouldRouteClaudeViaVertex(s)
+                ClaudeBrain(
+                    apiKey = keys.get(Provider.CLAUDE, 1),
+                    model = s.claudeModel,
+                    tools = actions,
+                    vertex = if (useVertex) {
+                        VertexConfig(
+                            serviceAccountJson = keys.getVertexServiceAccountJson(),
+                            region = s.vertexRegion,
+                        )
+                    } else null,
+                )
+            }
         }
     }
 

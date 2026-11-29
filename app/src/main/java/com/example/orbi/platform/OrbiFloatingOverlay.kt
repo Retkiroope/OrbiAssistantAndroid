@@ -52,6 +52,9 @@ object OrbiFloatingOverlay {
     private var savedY: Int? = null
     private var preEditY: Int? = null
 
+    val isShowing: Boolean
+        get() = floatingView?.isAttachedToWindow == true
+
     fun canDraw(ctx: Context): Boolean =
         Build.VERSION.SDK_INT < Build.VERSION_CODES.M || Settings.canDrawOverlays(ctx)
 
@@ -63,13 +66,14 @@ object OrbiFloatingOverlay {
         }
     }
 
-    fun show(ctx: Context, engine: OrbiEngine) {
+    fun show(ctx: Context, engine: OrbiEngine, silentIfNoPermission: Boolean = false) {
         val appCtx = ctx.applicationContext
-        onMain { showOnMain(appCtx, engine) }
+        onMain { showOnMain(appCtx, engine, silentIfNoPermission) }
     }
 
-    private fun showOnMain(appCtx: Context, engine: OrbiEngine) {
+    private fun showOnMain(appCtx: Context, engine: OrbiEngine, silentIfNoPermission: Boolean) {
         if (!canDraw(appCtx)) {
+            if (silentIfNoPermission) return
             val intent = Intent(
                 Settings.ACTION_MANAGE_OVERLAY_PERMISSION,
                 Uri.parse("package:${appCtx.packageName}"),
@@ -152,6 +156,7 @@ object OrbiFloatingOverlay {
                             onClose = {
                                 engine.stop()
                                 engine.setAssistMode(false)
+                                OrbiScreenIndicatorOverlay.hideImmediately(appCtx)
                                 dismiss(appCtx)
                             },
                             onOpenApp = {
@@ -244,6 +249,40 @@ object OrbiFloatingOverlay {
 
             val wm = appCtx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
             runCatching { wm.updateViewLayout(view, params) }
+        }
+    }
+
+    /**
+     * If a synthetic Accessibility tap coordinate falls inside the popup's current
+     * window bounds, smoothly shifts the popup to the opposite vertical half so the
+     * tap reaches the underlying app unobstructed.
+     */
+    fun avoidPointIfCovering(ctx: Context, x: Float, y: Float) {
+        val appCtx = ctx.applicationContext
+        onMain {
+            val view = floatingView ?: return@onMain
+            val params = windowParams ?: return@onMain
+            if (!view.isAttachedToWindow) return@onMain
+
+            val vw = view.width.takeIf { it > 0 } ?: params.width
+            val vh = view.height.takeIf { it > 0 } ?: (appCtx.resources.displayMetrics.heightPixels * 0.28f).roundToInt()
+            val margin = (24f * appCtx.resources.displayMetrics.density).roundToInt()
+            val left = params.x - margin
+            val top = params.y - margin
+            val right = params.x + vw + margin
+            val bottom = params.y + vh + margin
+
+            if (x in left.toFloat()..right.toFloat() && y in top.toFloat()..bottom.toFloat()) {
+                val screenH = appCtx.resources.displayMetrics.heightPixels.coerceAtLeast(480)
+                params.y = if (y > screenH * 0.5f) {
+                    (screenH * 0.08f).roundToInt()
+                } else {
+                    (screenH * 0.72f).roundToInt()
+                }
+                clampToScreen(appCtx, params)
+                val wm = appCtx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                runCatching { wm.updateViewLayout(view, params) }
+            }
         }
     }
 

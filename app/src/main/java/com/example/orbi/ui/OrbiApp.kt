@@ -125,6 +125,7 @@ fun OrbiApp(
                             onRemoveQueuedPrompt = vm::removeQueuedPrompt,
                             onSendDraft = vm::sendDraft,
                             onQuickCommand = { vm.send(it, spoken = false) },
+                            onAskAiInstead = vm::askAiInstead,
                             onNewChat = vm::newChat,
                             onStop = vm::stop,
                             onTalkStart = vm::talkStart,
@@ -157,6 +158,8 @@ fun OrbiApp(
                         OrbiDestination.USAGE -> UsageScreen(
                             state = state,
                             showBack = !useRail,
+                            onUpdateSettings = vm::updateSettings,
+                            onResetMonthCounter = vm::resetMonthlyCreditCounter,
                             onNewChat = vm::newChat,
                             onBack = { destination = OrbiDestination.CHAT },
                         )
@@ -167,6 +170,9 @@ fun OrbiApp(
                             showBack = !useRail,
                             onUpdateSettings = vm::updateSettings,
                             onSaveKey = vm::saveKey,
+                            onSaveVertexJson = vm::saveVertexServiceAccountJson,
+                            onImportVertexUri = vm::importVertexServiceAccountUri,
+                            onTestVertex = vm::testVertexCredentials,
                             onTestGeminiKey = { vm.testGeminiKeyAndFetchModels() },
                             onOpenModelPicker = { showModelSheet = true },
                             onTestVoice = vm::testVoice,
@@ -180,6 +186,15 @@ fun OrbiApp(
                                 destination = OrbiDestination.CHAT
                                 vm.send(trigger, spoken = false)
                             },
+                            onSetLocalAiEnabled = vm::setLocalAiEnabled,
+                            onSelectLocalModel = { modelId ->
+                                vm.pickModel(com.example.orbi.core.Provider.LOCAL, modelId)
+                            },
+                            onDownloadLocalModel = vm::downloadLocalModel,
+                            onCancelLocalDownload = vm::cancelLocalDownload,
+                            onImportLocalModelUri = vm::importLocalModelUri,
+                            onDeleteLocalModel = vm::deleteLocalModel,
+                            onUnloadLocalModel = vm::unloadLocalModel,
                             onBack = { destination = OrbiDestination.CHAT },
                         )
                     }

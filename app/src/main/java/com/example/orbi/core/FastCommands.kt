@@ -248,7 +248,7 @@ object FastCommands {
             return Fast.Tool("roll_dice", mapOf("sides" to sides))
         }
 
-        // Global navigation & screenshots
+        // Global navigation, system panels & screenshots
         if (low.matches(Regex("koti|kotisivu|kotivalikko|mene kotiin|palaa kotiin|home|go home|home screen"))) {
             return Fast.Tool("press_home", emptyMap())
         }
@@ -258,21 +258,72 @@ object FastCommands {
         if (low.matches(Regex("viimeisimmät(?: sovellukset)?|recents|recent apps"))) {
             return Fast.Tool("open_recents", emptyMap())
         }
+        if (low.matches(Regex("(?:open |show )?notifications|ilmoitukset|avaa ilmoitukset|näytä ilmoitukset"))) {
+            return Fast.Tool("open_notifications", emptyMap())
+        }
+        if (low.matches(Regex("(?:open |show )?quick settings|pika-asetukset|avaa pika-asetukset"))) {
+            return Fast.Tool("open_quick_settings", emptyMap())
+        }
+        if (low.matches(Regex("lock (?:the )?(?:screen|phone)|lukitse (?:näyttö|puhelin|ruutu)"))) {
+            return Fast.Tool("lock_screen", emptyMap())
+        }
         if (low.matches(Regex("ota (?:kuva|kuvakaappaus|ruudunkaappaus)|kuvakaappaus|ruudunkaappaus|screenshot|take screenshot"))) {
             return Fast.Tool("take_screenshot", emptyMap())
+        }
+
+        // Clipboard write, paste, clear & type text into screen text boxes
+        Regex("^(?:copy to clipboard|copy|kopioi leikepöydälle|kopioi)\\s+(.+)$", RegexOption.IGNORE_CASE).find(raw)?.let {
+            val payload = it.groupValues[1].trim()
+            if (payload.isNotEmpty()) {
+                return Fast.Tool("clipboard_write", mapOf("text" to payload))
+            }
+        }
+        if (low.matches(Regex("paste(?: (?:here|clipboard|text|it))?(?: into (?:the )?(?:box|field|text box))?|liitä(?: leikepöydältä| tähän| teksti)?"))) {
+            return Fast.Tool("paste_text", emptyMap())
+        }
+        if (low.matches(Regex("clear (?:the )?(?:text|text box|box|field|input)|tyhjennä (?:kenttä|tekstikenttä|teksti)"))) {
+            return Fast.Tool("clear_text_field", emptyMap())
+        }
+        Regex("^(?:type|syötä|kirjoita\\s+(?:kenttään|tekstikenttään|ruudulle))\\s+(.+?)\\s+(?:and\\s+(?:send|submit|search|enter)|ja\\s+(?:lähetä|hae))$", RegexOption.IGNORE_CASE)
+            .find(raw)?.let { m ->
+                val payload = m.groupValues[1].trim()
+                if (payload.isNotEmpty()) {
+                    return Fast.Tool("type_text", mapOf("text" to payload, "submit" to true))
+                }
+            }
+        Regex("^(?:type|syötä|kirjoita\\s+(?:kenttään|tekstikenttään|ruudulle))\\s+(.+)$", RegexOption.IGNORE_CASE).find(raw)?.let { m ->
+            val payload = m.groupValues[1].trim()
+            if (payload.isNotEmpty()) {
+                return Fast.Tool("type_text", mapOf("text" to payload))
+            }
         }
 
         // Accessibility screen interaction
         if (low.matches(Regex("lue (?:näyttö|ruutu|teksti|näytön sisältö)|mitä näytöllä (?:lukee|on)|read (?:the )?screen|read text"))) {
             return Fast.Tool("read_screen", emptyMap())
         }
-        Regex("^(?:paina|napauta|klikkaa|tap|click)\\s+(.+)$", RegexOption.IGNORE_CASE).find(raw)?.let {
-            return Fast.Tool("tap_screen", mapOf("target" to it.groupValues[1].trim()))
+        Regex("^(?:long press|long-press|hold|paina pitkään|pidä pohjassa)\\s+(.+)$", RegexOption.IGNORE_CASE).find(raw)?.let {
+            val target = it.groupValues[1].trim()
+            if (target.isNotEmpty() && !CHAIN_SPLIT.containsMatchIn(target)) {
+                return Fast.Tool("long_press_screen", mapOf("target" to target))
+            }
         }
-        if (low.matches(Regex("vieritä|skrollaa|scroll|scroll this reel|vieritä alaspäin|skrollaa alaspäin|scroll down"))) {
+        Regex("^(?:paina|napauta|klikkaa|tap|click)\\s+(.+)$", RegexOption.IGNORE_CASE).find(raw)?.let {
+            val target = it.groupValues[1].trim()
+            if (target.isNotEmpty() && !CHAIN_SPLIT.containsMatchIn(target)) {
+                return Fast.Tool("tap_screen", mapOf("target" to target))
+            }
+        }
+        if (low.matches(Regex("swipe left|pyyhkäise vasemmalle"))) {
+            return Fast.Tool("swipe_screen", mapOf("direction" to "left"))
+        }
+        if (low.matches(Regex("swipe right|pyyhkäise oikealle"))) {
+            return Fast.Tool("swipe_screen", mapOf("direction" to "right"))
+        }
+        if (low.matches(Regex("vieritä|skrollaa|scroll|scroll this reel|vieritä alaspäin|skrollaa alaspäin|scroll down|swipe up|pyyhkäise ylös"))) {
             return Fast.Tool("scroll_screen", mapOf("direction" to "down"))
         }
-        if (low.matches(Regex("vieritä ylöspäin|skrollaa ylöspäin|scroll up"))) {
+        if (low.matches(Regex("vieritä ylöspäin|skrollaa ylöspäin|scroll up|swipe down|pyyhkäise alas"))) {
             return Fast.Tool("scroll_screen", mapOf("direction" to "up"))
         }
 
@@ -341,12 +392,21 @@ object FastCommands {
             return Fast.Tool("calculate", mapOf("expression" to raw))
         }
 
-        // Web & YouTube search
+        // Web, YouTube & Spotify search/play
         Regex("^(?:google|search google for|search (?:the )?web for|googlaa|hae googlesta)\\s+(.+)$", RegexOption.IGNORE_CASE)
             .find(raw)?.let { return Fast.Tool("web_search_in_browser", mapOf("query" to it.groupValues[1].trim())) }
         (Regex("^(?:play|search|soita|etsi)\\s+(.+?)\\s+(?:on youtube|in youtube|youtubessa|youtubesta)$", RegexOption.IGNORE_CASE).find(raw)
             ?: Regex("^(?:youtube|search youtube for|etsi youtubesta)\\s+(.+)$", RegexOption.IGNORE_CASE).find(raw))
             ?.let { return Fast.Tool("play_on_youtube", mapOf("query" to it.groupValues[1].trim())) }
+        (Regex("^(?:play|search|soita|etsi)\\s+(.+?)\\s+(?:on spotify|in spotify|spotifyssa|spotifysta)$", RegexOption.IGNORE_CASE).find(raw)
+            ?: Regex("^(?:open|launch|start|avaa|käynnistä)\\s+spotify\\s+(?:and|then|ja|sitten)\\s+(?:play|soita)\\s+(.+)$", RegexOption.IGNORE_CASE).find(raw))
+            ?.let { m ->
+                val q = m.groupValues[1].trim()
+                val genericMedia = q.lowercase().matches(Regex("(?:the\\s+)?(?:music|song|songs|podcast|playback|musiikkia|musiikki|toistoa|jotain)"))
+                if (q.isNotEmpty() && !genericMedia) {
+                    return Fast.Tool("play_on_spotify", mapOf("query" to q))
+                }
+            }
 
         // Explicit website
         Regex("^(?:go to|mene sivulle)\\s+(.+)$", RegexOption.IGNORE_CASE).find(low)?.let {
@@ -354,10 +414,14 @@ object FastCommands {
             if (DOMAIN.matches(target)) return Fast.Tool("open_website", mapOf("url" to target))
         }
 
-        // Open app / site
+        // Open app / site (never swallow chained clauses like "open spotify and play ..." or full sentences)
         Regex("^(?:open|launch|start|go to|avaa|käynnistä|mene)\\s+(?:my\\s+|the\\s+)?(.+)$", RegexOption.IGNORE_CASE).find(low)?.let {
             val target = it.groupValues[1].trim().removeSuffix(" app").removeSuffix(" sovellus").trim()
-            if (target.isEmpty() || target.split(" ").size > 4) return null
+            if (target.isEmpty() || target.split(" ").size > 3) return null
+            if (CHAIN_SPLIT.containsMatchIn(target)) return null
+            if (Regex("\\b(?:and|then|to|for|with|about|ja|sitten|että|kun|play|soita|search|hae|send|lähetä|tell|kerro|find|etsi)\\b", RegexOption.IGNORE_CASE).containsMatchIn(target)) {
+                return null
+            }
             if (DOMAIN.matches(target)) return Fast.Tool("open_website", mapOf("url" to target))
             return Fast.Tool("open_app", mapOf("name" to fuzzyApp(target)))
         }

@@ -2,6 +2,7 @@ package com.example.orbi.platform
 
 import android.accessibilityservice.AccessibilityService
 import android.content.ActivityNotFoundException
+import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.content.Intent
@@ -15,9 +16,13 @@ import android.net.Uri
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Environment
+import android.os.Handler
+import android.os.Looper
 import android.os.StatFs
 import android.os.SystemClock
+import android.app.SearchManager
 import android.provider.AlarmClock
+import android.provider.MediaStore
 import android.provider.Settings as AndroidSettings
 import android.view.KeyEvent
 import com.example.orbi.core.FastCommands
@@ -29,15 +34,17 @@ import java.net.URLEncoder
 import java.text.SimpleDateFormat
 import java.util.Date
 import java.util.Locale
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 import kotlin.random.Random
 
 class PhoneActions(private val ctx: Context, private val notes: NoteStore) : ToolRunner {
     private val audio = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private var torchEnabled = false
-    var onAppSwitched: (() -> Unit)? = null
+    var onScreenControlStarted: ((toolName: String, opensExternalApp: Boolean) -> Unit)? = null
+    var onBeforeScreenshot: (() -> Unit)? = null
     var onTimerStarted: ((seconds: Int, label: String) -> Unit)? = null
-    @Volatile var deferAppSwitchCallback: Boolean = false
     @Volatile var lastOpenedPackage: String? = null
 
     override fun run(name: String, args: JSONObject): String {
@@ -48,11 +55,19 @@ class PhoneActions(private val ctx: Context, private val notes: NoteStore) : Too
                 ?: args.optString(k).toDoubleOrNull()?.toInt()
         }
 
+        fun bool(k: String, default: Boolean = false): Boolean {
+            if (!args.has(k) || args.isNull(k)) return default
+            return runCatching { args.getBoolean(k) }.getOrElse {
+                args.optString(k).equals("true", ignoreCase = true)
+            }
+        }
+
         return when (name) {
             "open_app" -> openApp(str("name"))
             "open_website" -> openUrl(str("url"))
             "web_search_in_browser" -> openUrl("https://www.google.com/search?q=" + enc(str("query")))
             "play_on_youtube" -> openUrl("https://www.youtube.com/results?search_query=" + enc(str("query")))
+            "play_on_spotify" -> playOnSpotify(str("query"))
             "set_volume" -> setVolume(int("percent") ?: return "Missing volume percentage.")
             "volume_adjust" -> adjustVolume(str("direction") != "down", int("step_percent") ?: 15)
             "media_control" -> media(str("action"))
@@ -61,6 +76,7 @@ class PhoneActions(private val ctx: Context, private val notes: NoteStore) : Too
             "set_alarm" -> setAlarm(int("hour") ?: return "Missing alarm hour.", int("minute") ?: 0, str("label"))
             "calculate" -> OfflineMath.evaluate(str("expression")) ?: "Could not calculate \"${str("expression")}\"."
             "clipboard_read" -> readClipboard()
+            "clipboard_write" -> writeClipboard(str("text"))
             "open_settings" -> openDeviceSettings(str("page"))
             "flip_coin" -> if (Random.nextBoolean()) "Heads (Kruuna)" else "Tails (Klaava)"
             "roll_dice" -> {
@@ -76,12 +92,32 @@ class PhoneActions(private val ctx: Context, private val notes: NoteStore) : Too
             }
             "read_screen" -> readScreen()
             "tap_screen" -> tapScreen(str("target"))
+            "long_press_screen" -> longPressScreen(str("target"))
+            "type_text" -> typeText(
+                text = args.optString("text", ""),
+                field = str("field").ifEmpty { null },
+                append = bool("append", false),
+                submit = bool("submit", false),
+            )
+            "paste_text" -> pasteText(
+                field = str("field").ifEmpty { null },
+                submit = bool("submit", false),
+            )
+            "clear_text_field" -> clearTextField(str("field").ifEmpty { null })
             "scroll_screen" -> scrollScreen(str("direction") != "up")
-            "press_home" -> globalAction(AccessibilityService.GLOBAL_ACTION_HOME, "Pressed Home.")
-            "press_back" -> globalAction(AccessibilityService.GLOBAL_ACTION_BACK, "Pressed Back.")
-            "open_recents" -> globalAction(AccessibilityService.GLOBAL_ACTION_RECENTS, "Opened Recent Apps.")
+            "swipe_screen" -> swipeScreen(str("direction").ifEmpty { "left" })
+            "press_home" -> globalAction(AccessibilityService.GLOBAL_ACTION_HOME, "Pressed Home.", "press_home")
+            "press_back" -> globalAction(AccessibilityService.GLOBAL_ACTION_BACK, "Pressed Back.", "press_back")
+            "open_recents" -> globalAction(AccessibilityService.GLOBAL_ACTION_RECENTS, "Opened Recent Apps.", "open_recents")
+            "open_notifications" -> globalAction(AccessibilityService.GLOBAL_ACTION_NOTIFICATIONS, "Opened Notifications.", "open_notifications")
+            "open_quick_settings" -> globalAction(AccessibilityService.GLOBAL_ACTION_QUICK_SETTINGS, "Opened Quick Settings.", "open_quick_settings")
+            "lock_screen" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+                globalAction(AccessibilityService.GLOBAL_ACTION_LOCK_SCREEN, "Locked screen.", "lock_screen")
+            } else {
+                "Locking the screen via accessibility requires Android 9 or newer."
+            }
             "take_screenshot" -> if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
-                globalAction(AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT, "Took screenshot.")
+                globalAction(AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT, "Took screenshot.", "take_screenshot")
             } else {
                 "Screenshots via accessibility require Android 9 or newer."
             }
@@ -138,6 +174,31 @@ class PhoneActions(private val ctx: Context, private val notes: NoteStore) : Too
         }
     }
 
+    private fun writeClipboard(text: String): String {
+        if (text.isEmpty()) return "Missing text to copy to clipboard."
+        val latch = CountDownLatch(1)
+        var err: String? = null
+        val runnable = Runnable {
+            try {
+                val cm = ctx.getSystemService(Context.CLIPBOARD_SERVICE) as ClipboardManager
+                cm.setPrimaryClip(ClipData.newPlainText("Orbi", text))
+            } catch (e: Exception) {
+                err = e.message
+            } finally {
+                latch.countDown()
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            runnable.run()
+        } else {
+            Handler(Looper.getMainLooper()).post(runnable)
+            runCatching { latch.await(1500L, TimeUnit.MILLISECONDS) }
+        }
+        if (err != null) return "Could not copy to clipboard: $err"
+        val preview = text.take(60) + if (text.length > 60) "…" else ""
+        return "Copied to clipboard: \"$preview\"."
+    }
+
     private fun openDeviceSettings(page: String): String {
         val action = when (page.lowercase()) {
             "wifi" -> AndroidSettings.ACTION_WIFI_SETTINGS
@@ -148,12 +209,13 @@ class PhoneActions(private val ctx: Context, private val notes: NoteStore) : Too
             "apps" -> AndroidSettings.ACTION_APPLICATION_SETTINGS
             else -> AndroidSettings.ACTION_SETTINGS
         }
-        return start(Intent(action), "Opened ${page.ifEmpty { "device" }} settings.")
+        return start(Intent(action), "Opened ${page.ifEmpty { "device" }} settings.", toolName = "open_settings")
     }
 
     private fun readScreen(): String {
         val service = OrbiAccessibilityService.instance
             ?: return "Accessibility Service is off. Enable Orbi in Settings > Accessibility to read the screen."
+        onScreenControlStarted?.invoke("read_screen", false)
         return service.readScreenText()
     }
 
@@ -161,23 +223,108 @@ class PhoneActions(private val ctx: Context, private val notes: NoteStore) : Too
         if (target.isEmpty()) return "Missing target text to tap."
         val service = OrbiAccessibilityService.instance
             ?: return "Accessibility Service is off. Enable Orbi in Settings > Accessibility to tap items on screen."
+        onScreenControlStarted?.invoke("tap_screen", false)
         return if (service.tapText(target)) "Tapped \"$target\"." else "Could not find \"$target\" on screen."
+    }
+
+    private fun longPressScreen(target: String): String {
+        if (target.isEmpty()) return "Missing target text to long-press."
+        val service = OrbiAccessibilityService.instance
+            ?: return "Accessibility Service is off. Enable Orbi in Settings > Accessibility to long-press items on screen."
+        onScreenControlStarted?.invoke("long_press_screen", false)
+        return if (service.longPressText(target)) "Long-pressed \"$target\"." else "Could not find \"$target\" on screen."
+    }
+
+    private fun typeText(text: String, field: String?, append: Boolean, submit: Boolean): String {
+        if (text.isEmpty()) return "Missing text to type."
+        val service = OrbiAccessibilityService.instance
+            ?: return "Accessibility Service is off. Enable Orbi in Settings > Accessibility to type into text boxes."
+        onScreenControlStarted?.invoke("type_text", false)
+        return service.typeTextIntoField(text, field, append, submit).second
+    }
+
+    private fun pasteText(field: String?, submit: Boolean): String {
+        val service = OrbiAccessibilityService.instance
+            ?: return "Accessibility Service is off. Enable Orbi in Settings > Accessibility to paste into text boxes."
+        onScreenControlStarted?.invoke("paste_text", false)
+        return service.pasteIntoField(field, submit).second
+    }
+
+    private fun clearTextField(field: String?): String {
+        val service = OrbiAccessibilityService.instance
+            ?: return "Accessibility Service is off. Enable Orbi in Settings > Accessibility to clear text boxes."
+        onScreenControlStarted?.invoke("clear_text_field", false)
+        return service.clearTextField(field).second
     }
 
     private fun scrollScreen(forward: Boolean): String {
         val service = OrbiAccessibilityService.instance
             ?: return "Accessibility Service is off. Enable Orbi in Settings > Accessibility to scroll."
+        onScreenControlStarted?.invoke("scroll_screen", false)
         val ok = service.scroll(forward)
-        onAppSwitched?.invoke()
         return if (ok) "Scrolled ${if (forward) "down" else "up"}." else "Could not scroll screen."
     }
 
-    private fun globalAction(action: Int, okMessage: String): String {
+    private fun swipeScreen(direction: String): String {
+        val service = OrbiAccessibilityService.instance
+            ?: return "Accessibility Service is off. Enable Orbi in Settings > Accessibility to swipe."
+        onScreenControlStarted?.invoke("swipe_screen", false)
+        val ok = service.swipeDirection(direction)
+        return if (ok) "Swiped ${direction.lowercase()}." else "Could not swipe screen."
+    }
+
+    private fun globalAction(action: Int, okMessage: String, toolName: String): String {
         val service = OrbiAccessibilityService.instance
             ?: return "Accessibility Service is off. Enable Orbi in Settings > Accessibility for navigation actions."
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P &&
+            action == AccessibilityService.GLOBAL_ACTION_TAKE_SCREENSHOT
+        ) {
+            onBeforeScreenshot?.invoke()
+            runCatching { Thread.sleep(150L) }
+            val done = service.performGlobal(action)
+            return if (done) okMessage else "Failed to perform action."
+        }
+        onScreenControlStarted?.invoke(toolName, true)
         val done = service.performGlobal(action)
-        if (done) onAppSwitched?.invoke()
         return if (done) okMessage else "Failed to perform action."
+    }
+
+    fun canOpenAppOrSite(spoken: String): Boolean {
+        if (spoken.isBlank()) return false
+        val pm = ctx.packageManager
+        val launcher = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER)
+        val apps = runCatching { pm.queryIntentActivities(launcher, PackageManager.MATCH_ALL) }.getOrDefault(emptyList())
+            .map { it.loadLabel(pm).toString() to it.activityInfo.packageName }
+        val want = spoken.lowercase(Locale.getDefault()).removeSuffix(" app").removeSuffix(" sovellus").trim()
+        val hit = apps.firstOrNull { it.first.lowercase() == want }
+            ?: apps.firstOrNull { it.first.lowercase().startsWith(want) }
+            ?: apps.firstOrNull { it.first.lowercase().contains(want) }
+            ?: apps.firstOrNull { it.second.lowercase().contains(want.replace(" ", "")) }
+        if (hit != null && pm.getLaunchIntentForPackage(hit.second) != null) return true
+        return FastCommands.SITES[want] != null
+    }
+
+    private fun playOnSpotify(query: String): String {
+        if (query.isEmpty()) return "Missing song or artist to play on Spotify."
+        val spotifyPkg = "com.spotify.music"
+        lastOpenedPackage = spotifyPkg
+        val playIntent = Intent(MediaStore.INTENT_ACTION_MEDIA_PLAY_FROM_SEARCH).apply {
+            setPackage(spotifyPkg)
+            putExtra(MediaStore.EXTRA_MEDIA_FOCUS, "vnd.android.cursor.item/*")
+            putExtra(SearchManager.QUERY, query)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        val pm = ctx.packageManager
+        if (playIntent.resolveActivity(pm) != null) {
+            return start(playIntent, "Playing \"$query\" on Spotify.", toolName = "play_on_spotify")
+        }
+        val searchIntent = Intent(Intent.ACTION_VIEW, Uri.parse("spotify:search:${enc(query)}")).apply {
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        if (searchIntent.resolveActivity(pm) != null) {
+            return start(searchIntent, "Opened Spotify search for \"$query\".", toolName = "play_on_spotify")
+        }
+        return openUrl("https://open.spotify.com/search/${enc(query)}")
     }
 
     private fun openApp(spoken: String): String {
@@ -196,7 +343,7 @@ class PhoneActions(private val ctx: Context, private val notes: NoteStore) : Too
             val intent = pm.getLaunchIntentForPackage(hit.second)
             if (intent != null) {
                 lastOpenedPackage = hit.second
-                return start(intent, "Opened ${hit.first}.")
+                return start(intent, "Opened ${hit.first}.", toolName = "open_app")
             }
         }
         val site = FastCommands.SITES[want]
@@ -207,7 +354,7 @@ class PhoneActions(private val ctx: Context, private val notes: NoteStore) : Too
     private fun openUrl(raw: String): String {
         if (raw.isEmpty()) return "Missing URL."
         val url = if (raw.startsWith("http://") || raw.startsWith("https://")) raw else "https://$raw"
-        return start(Intent(Intent.ACTION_VIEW, Uri.parse(url)), "Opened $url")
+        return start(Intent(Intent.ACTION_VIEW, Uri.parse(url)), "Opened $url", toolName = "open_website")
     }
 
     private fun setVolume(percent: Int): String {
@@ -340,9 +487,11 @@ class PhoneActions(private val ctx: Context, private val notes: NoteStore) : Too
         return "Battery: $level%$chargeTag. Storage: $freeStr GB free of $totalStr GB."
     }
 
-    private fun start(intent: Intent, ok: String): String = try {
+    private fun start(intent: Intent, ok: String, toolName: String? = null): String = try {
+        if (toolName != null) {
+            onScreenControlStarted?.invoke(toolName, true)
+        }
         ctx.startActivity(intent.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK))
-        if (!deferAppSwitchCallback) onAppSwitched?.invoke()
         ok
     } catch (_: ActivityNotFoundException) {
         "No app on this phone can handle that action."

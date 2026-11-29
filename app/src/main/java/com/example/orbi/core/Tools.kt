@@ -60,6 +60,11 @@ object PhoneTools {
             params = listOf(Param("query", "string", "Song, artist, or video")),
         ),
         ToolSpec(
+            name = "play_on_spotify",
+            description = "Search and play a specific song, artist, album, or playlist on Spotify.",
+            params = listOf(Param("query", "string", "Song, artist, album, or playlist name")),
+        ),
+        ToolSpec(
             name = "set_volume",
             description = "Set the phone media volume in percent (0-100).",
             params = listOf(Param("percent", "integer", "Volume percentage 0 to 100")),
@@ -110,6 +115,11 @@ object PhoneTools {
         ),
         ToolSpec("clipboard_read", "Read the current text stored on the phone clipboard."),
         ToolSpec(
+            name = "clipboard_write",
+            description = "Copy text onto the phone clipboard so it can be pasted anywhere.",
+            params = listOf(Param("text", "string", "The text to copy to the clipboard")),
+        ),
+        ToolSpec(
             name = "open_settings",
             description = "Open a specific Android system settings screen.",
             params = listOf(
@@ -130,20 +140,58 @@ object PhoneTools {
             description = "Roll a die with the given number of sides (default 6).",
             params = listOf(Param("sides", "integer", "Number of sides (e.g. 6, 20, 100)", required = false)),
         ),
-        ToolSpec("read_screen", "Read visible text and content from the active app on screen (requires Accessibility Service)."),
+        ToolSpec("read_screen", "Read visible text and input boxes ([TextBox: ...]) from the active app on screen (requires Accessibility Service)."),
         ToolSpec(
             name = "tap_screen",
             description = "Tap or click text, a button, or a label visible on screen (requires Accessibility Service).",
             params = listOf(Param("target", "string", "Text or button label to tap")),
         ),
         ToolSpec(
+            name = "long_press_screen",
+            description = "Long-press (press and hold) text, a message, or an item visible on screen to open context menus (requires Accessibility Service).",
+            params = listOf(Param("target", "string", "Text or label to long-press")),
+        ),
+        ToolSpec(
+            name = "type_text",
+            description = "Type or enter text into a text box / input field on screen via Accessibility Service. Can optionally target a specific field by hint/label, append to existing text, or press Send/Enter.",
+            params = listOf(
+                Param("text", "string", "Text to type into the text box"),
+                Param("field", "string", "Optional hint, label, or placeholder of the text box (e.g. 'Search', 'Message')", required = false),
+                Param("append", "boolean", "If true, append to existing text instead of replacing it (default false)", required = false),
+                Param("submit", "boolean", "If true, press Enter/Search/Send after typing (default false)", required = false),
+            ),
+        ),
+        ToolSpec(
+            name = "paste_text",
+            description = "Paste the current clipboard text into the focused or targeted text box on screen (requires Accessibility Service).",
+            params = listOf(
+                Param("field", "string", "Optional hint or label of the target text box", required = false),
+                Param("submit", "boolean", "If true, press Enter/Search/Send after pasting (default false)", required = false),
+            ),
+        ),
+        ToolSpec(
+            name = "clear_text_field",
+            description = "Clear all text inside the focused or targeted text box on screen (requires Accessibility Service).",
+            params = listOf(
+                Param("field", "string", "Optional hint or label of the target text box", required = false),
+            ),
+        ),
+        ToolSpec(
             name = "scroll_screen",
             description = "Scroll the active app up or down on screen (requires Accessibility Service).",
             params = listOf(Param("direction", "string", "Scroll direction", enumValues = listOf("down", "up"))),
         ),
+        ToolSpec(
+            name = "swipe_screen",
+            description = "Swipe left, right, up, or down across the screen (requires Accessibility Service).",
+            params = listOf(Param("direction", "string", "Swipe direction", enumValues = listOf("left", "right", "up", "down"))),
+        ),
         ToolSpec("press_home", "Press the phone Home button (requires Accessibility Service)."),
         ToolSpec("press_back", "Press the phone Back button (requires Accessibility Service)."),
         ToolSpec("open_recents", "Open the phone recent apps view (requires Accessibility Service)."),
+        ToolSpec("open_notifications", "Pull down the phone notification shade (requires Accessibility Service)."),
+        ToolSpec("open_quick_settings", "Open the phone quick settings panel (requires Accessibility Service)."),
+        ToolSpec("lock_screen", "Lock the phone screen immediately (requires Accessibility Service, Android 9+)."),
         ToolSpec("take_screenshot", "Take a screenshot of the phone screen (requires Accessibility Service, Android 9+)."),
     )
 
@@ -152,6 +200,7 @@ object PhoneTools {
         "open_website" -> lang.t("Opening website…", "Avataan sivua…")
         "web_search_in_browser" -> lang.t("Searching Google…", "Avataan Google-haku…")
         "play_on_youtube" -> lang.t("Searching YouTube…", "Haetaan YouTubesta…")
+        "play_on_spotify" -> lang.t("Playing on Spotify…", "Soitetaan Spotifyssa…")
         "set_volume" -> lang.t("Setting volume…", "Asetetaan äänenvoimakkuus…")
         "volume_adjust" -> lang.t("Adjusting volume…", "Säädetään äänenvoimakkuutta…")
         "media_control" -> lang.t("Controlling media…", "Ohjataan toistoa…")
@@ -161,6 +210,7 @@ object PhoneTools {
         "wait" -> lang.t("Waiting…", "Odotetaan…")
         "calculate" -> lang.t("Calculating…", "Lasketaan…")
         "clipboard_read" -> lang.t("Reading clipboard…", "Luetaan leikepöytää…")
+        "clipboard_write" -> lang.t("Copying to clipboard…", "Kopioidaan leikepöydälle…")
         "open_settings" -> lang.t("Opening device settings…", "Avataan puhelimen asetukset…")
         "get_datetime" -> lang.t("Checking time…", "Tarkistetaan kellonaika…")
         "system_status" -> lang.t("Checking device status…", "Tarkistetaan puhelimen tila…")
@@ -170,10 +220,18 @@ object PhoneTools {
         "roll_dice" -> lang.t("Rolling dice…", "Heitetään noppaa…")
         "read_screen" -> lang.t("Reading screen…", "Luetaan ruudun sisältöä…")
         "tap_screen" -> lang.t("Tapping screen…", "Painetaan ruudulta…")
+        "long_press_screen" -> lang.t("Long-pressing screen…", "Painetaan pitkään…")
+        "type_text" -> lang.t("Typing into text box…", "Kirjoitetaan tekstikenttään…")
+        "paste_text" -> lang.t("Pasting into text box…", "Liitetään tekstikenttään…")
+        "clear_text_field" -> lang.t("Clearing text box…", "Tyhjennetään tekstikenttä…")
         "scroll_screen" -> lang.t("Scrolling screen…", "Vieritetään ruutua…")
+        "swipe_screen" -> lang.t("Swiping screen…", "Pyyhkäistään ruutua…")
         "press_home" -> lang.t("Going Home…", "Mennään kotivalikkoon…")
         "press_back" -> lang.t("Going Back…", "Mennään takaisin…")
         "open_recents" -> lang.t("Opening Recents…", "Avataan viimeisimmät…")
+        "open_notifications" -> lang.t("Opening notifications…", "Avataan ilmoitukset…")
+        "open_quick_settings" -> lang.t("Opening quick settings…", "Avataan pika-asetukset…")
+        "lock_screen" -> lang.t("Locking screen…", "Lukitaan näyttö…")
         "take_screenshot" -> lang.t("Taking screenshot…", "Otetaan kuvakaappaus…")
         else -> lang.t("Working: $name…", "Työskennellään: $name…")
     }
