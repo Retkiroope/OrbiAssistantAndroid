@@ -67,6 +67,8 @@ class ChatStore(private val file: File) {
                         title = obj.optString("title"),
                         updated = obj.optLong("updated"),
                         turns = turns,
+                        providerId = obj.optString("providerId").takeIf { it.isNotBlank() && it != "null" },
+                        modelId = obj.optString("modelId").takeIf { it.isNotBlank() && it != "null" },
                     )
                 )
             }
@@ -125,6 +127,8 @@ class ChatStore(private val file: File) {
                 put("title", c.title)
                 put("updated", c.updated)
                 put("turns", turnsArr)
+                c.providerId?.takeIf { it.isNotBlank() }?.let { put("providerId", it) }
+                c.modelId?.takeIf { it.isNotBlank() }?.let { put("modelId", it) }
             })
         }
         file.parentFile?.mkdirs()

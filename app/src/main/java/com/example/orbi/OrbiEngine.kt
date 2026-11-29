@@ -96,6 +96,8 @@ data class OrbiUiState(
     val confirmListening: Boolean = false,
     val status: String = "",
     val liveSteps: List<LiveStep> = emptyList(),
+    val streamingText: String = "",
+    val streamingThinking: String = "",
     val isScreenControlling: Boolean = false,
     val screenControlAction: String? = null,
     val activeTimers: List<ActiveTimer> = emptyList(),
@@ -142,6 +144,7 @@ data class OrbiUiState(
     val accessibilityEnabled: Boolean = false,
     val overlayGranted: Boolean = false,
     val localLlm: LocalLlmState = LocalLlmState(),
+    val openChatNonce: Int = 0,
 ) {
     val lang: Lang get() = settings.lang
     val isBusy: Boolean get() = orb == OrbState.THINKING
@@ -394,7 +397,15 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
         val id = assistSavedChatId ?: UUID.randomUUID().toString()
         val title = ChatStore.title(firstUser.text)
         val now = System.currentTimeMillis()
-        val chat = Chat(id = id, title = title, updated = now, turns = assistTurns)
+        val curSettings = _uiState.value.settings
+        val chat = Chat(
+            id = id,
+            title = title,
+            updated = now,
+            turns = assistTurns,
+            providerId = curSettings.provider.id,
+            modelId = curSettings.model,
+        )
         chatStore.save(chat)
         assistSavedChatId = id
         prefs.assistChatId = id
@@ -411,6 +422,14 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                 assistHasTurns = true,
             )
         }
+    }
+
+    fun prepareOpenFromOverlay() {
+        if (_uiState.value.isAssistMode) {
+            saveAssistChat()
+        }
+        setAssistMode(false)
+        _uiState.update { it.copy(openChatNonce = it.openChatNonce + 1) }
     }
 
     fun detachAssistChat() {
@@ -806,6 +825,9 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
             Provider.CLAUDE -> current.copy(provider = Provider.CLAUDE, claudeModel = modelId.trim())
         }
         updateSettings(updated)
+        if (_uiState.value.turns.any { it.role == "user" }) {
+            persistCurrentChat()
+        }
     }
 
     fun toggleLang() {
@@ -1100,6 +1122,8 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                 pendingAttachments = emptyList(),
                 status = "",
                 liveSteps = emptyList(),
+                streamingText = "",
+                streamingThinking = "",
                 queuedPrompts = emptyList(),
                 currentAssistAnswer = null,
                 lastLearnedBanner = null,
@@ -1120,11 +1144,14 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
         chatId = chat.id
         chatUpdated = chat.updated
         prefs.lastChatId = chat.id
+        restoreChatModelIfSaved(chat)
         _uiState.update {
             it.copy(
                 turns = chat.turns,
                 status = "",
                 liveSteps = emptyList(),
+                streamingText = "",
+                streamingThinking = "",
                 queuedPrompts = emptyList(),
                 draft = "",
                 draftFromSpeech = false,
@@ -1135,6 +1162,39 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
         }
         updateOrb(OrbState.READY)
     }
+
+    private fun restoreChatModelIfSaved(chat: Chat) {
+        val savedProvId = chat.providerId ?: return
+        val savedModelId = chat.modelId?.takeIf { it.isNotBlank() } ?: return
+        val prov = Provider.entries.firstOrNull { it.id == savedProvId } ?: return
+        val current = _uiState.value.settings
+        val resolved = Models.resolve(prov, savedModelId)
+        val needsLocal = prov == Provider.LOCAL ||
+            (prov == Provider.ORBI_TOOLS && resolved == Models.ORBI_TOOLS_SMART_ID)
+        if (needsLocal && (!current.localAiEnabled || localLlm.firstAvailableModelId() == null)) {
+            return
+        }
+        val restored = when (prov) {
+            Provider.ORBI_TOOLS -> current.copy(provider = Provider.ORBI_TOOLS, orbiToolsModel = resolved)
+            Provider.LOCAL -> current.copy(provider = Provider.LOCAL, localModel = resolved)
+            Provider.GEMINI -> current.copy(provider = Provider.GEMINI, geminiModel = resolved)
+            Provider.OPENROUTER -> current.copy(provider = Provider.OPENROUTER, openRouterModel = resolved)
+            Provider.CLAUDE -> current.copy(provider = Provider.CLAUDE, claudeModel = resolved)
+        }
+        if (restored != current) {
+            prefs.save(restored)
+            _uiState.update { it.copy(settings = restored) }
+        }
+    }
+
+    private fun hasCloudAssistantTurn(turns: List<Turn>): Boolean =
+        turns.any { t ->
+            if (t.role != "assistant") return@any false
+            val m = t.model.orEmpty()
+            m.isNotBlank() &&
+                !m.startsWith("OrbiTools", ignoreCase = true) &&
+                !m.contains("Local", ignoreCase = true)
+        }
 
     fun deleteChat(chat: Chat) {
         chatStore.delete(chat.id)
@@ -1278,6 +1338,8 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                 it.copy(
                     status = initialStep,
                     liveSteps = listOf(LiveStep(initialStep)),
+                    streamingText = "",
+                    streamingThinking = "",
                     currentAssistAnswer = null,
                     lastAnswerWasOrbiTools = false,
                     lastOrbiToolsPrompt = null,
@@ -1290,6 +1352,8 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                     turns = it.turns + userTurn,
                     status = initialStep,
                     liveSteps = listOf(LiveStep(initialStep)),
+                    streamingText = "",
+                    streamingThinking = "",
                     currentAssistAnswer = null,
                     lastAnswerWasOrbiTools = false,
                     lastOrbiToolsPrompt = null,
@@ -1300,12 +1364,46 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
 
         activeJob = scope.launch {
             val recordedSteps = mutableListOf<String>()
+            fun shouldReplaceLastStep(prev: String, next: String): Boolean {
+                if (prev == next) return true
+                if (prev == initialStep) return true
+                val prevWriting = prev.startsWith("Writing ") || prev.startsWith("Kirjoitetaan ")
+                val nextWriting = next.startsWith("Writing ") || next.startsWith("Kirjoitetaan ")
+                val nextCreated = next.startsWith("Created ") || next.startsWith("Luotu ")
+                if (prevWriting && nextWriting) {
+                    val prevKey = prev.substringBefore(" (").trimEnd('…', '.')
+                    val nextKey = next.substringBefore(" (").trimEnd('…', '.')
+                    if (prevKey == nextKey) return true
+                }
+                if (prevWriting && nextCreated) {
+                    val prevFile = prev.substringAfter(' ').substringBefore(" (").trimEnd('…', '.')
+                    val nextFile = next.substringAfter(' ').substringBefore(" (").trimEnd('…', '.')
+                    if (prevFile == nextFile) return true
+                }
+                val prevRetry = prev.contains("retrying in", ignoreCase = true) || prev.contains("yritetään uudelleen", ignoreCase = true)
+                val nextRetry = next.contains("retrying in", ignoreCase = true) || next.contains("yritetään uudelleen", ignoreCase = true)
+                if (prevRetry && nextRetry) return true
+                return false
+            }
+
             fun pushStep(label: String) {
-                if (recordedSteps.lastOrNull() != label) recordedSteps.add(label)
+                val trimmed = label.trim()
+                if (trimmed.isEmpty()) return
+                val lastRecorded = recordedSteps.lastOrNull()
+                if (lastRecorded != null && shouldReplaceLastStep(lastRecorded, trimmed)) {
+                    recordedSteps[recordedSteps.lastIndex] = trimmed
+                } else {
+                    recordedSteps.add(trimmed)
+                }
                 _uiState.update { st ->
-                    val nextList = if (st.liveSteps.lastOrNull()?.label == label) st.liveSteps
-                    else st.liveSteps + LiveStep(label)
-                    st.copy(status = label, liveSteps = nextList)
+                    val lastLive = st.liveSteps.lastOrNull()
+                    val nextList = when {
+                        lastLive == null -> listOf(LiveStep(trimmed))
+                        shouldReplaceLastStep(lastLive.label, trimmed) ->
+                            st.liveSteps.dropLast(1) + lastLive.copy(label = trimmed)
+                        else -> st.liveSteps + LiveStep(trimmed)
+                    }
+                    st.copy(status = trimmed, liveSteps = nextList)
                 }
             }
 
@@ -1443,12 +1541,14 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                         val useLocalForSmartOrbiTools = currentSettings.provider == Provider.ORBI_TOOLS &&
                             currentSettings.orbiToolsModel == Models.ORBI_TOOLS_SMART_ID &&
                             !forceAi
+                        val inOngoingCloudChat = hasCloudAssistantTurn(history)
                         val tryLocalFirstRouter = isCloudProvider &&
                             !forceAi &&
+                            !inOngoingCloudChat &&
                             attachments.isEmpty() &&
                             currentSettings.localAiEnabled &&
                             currentSettings.localFirstRouter &&
-                            !LocalLlmManager.isTooComplexForLocalRouter(effectiveText) &&
+                            LocalLlmManager.shouldTryLocalRouter(effectiveText) &&
                             localLlm.firstAvailableModelId() != null
 
                         var handledLocally = false
@@ -1495,6 +1595,16 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                                             summaryVoice = currentSettings.voiceSummaryOnly,
                                             onStep = { stepText ->
                                                 scope.launch { pushStep(stepText) }
+                                            },
+                                            onStreamText = { partial ->
+                                                scope.launch {
+                                                    _uiState.update { it.copy(streamingText = partial) }
+                                                }
+                                            },
+                                            onStreamThinking = { partialThinking ->
+                                                scope.launch {
+                                                    _uiState.update { it.copy(streamingThinking = partialThinking) }
+                                                }
                                             },
                                         ),
                                         modelId = chosenLocalId,
@@ -1623,6 +1733,16 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                                     onStep = { stepText ->
                                         scope.launch { pushStep(stepText) }
                                     },
+                                    onStreamText = { partial ->
+                                        scope.launch {
+                                            _uiState.update { it.copy(streamingText = partial) }
+                                        }
+                                    },
+                                    onStreamThinking = { partialThinking ->
+                                        scope.launch {
+                                            _uiState.update { it.copy(streamingThinking = partialThinking) }
+                                        }
+                                    },
                                 )
                             )
                         }
@@ -1686,6 +1806,8 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                     it.copy(
                         status = "",
                         liveSteps = emptyList(),
+                        streamingText = "",
+                        streamingThinking = "",
                         isScreenControlling = false,
                         screenControlAction = null,
                     )
@@ -1726,6 +1848,8 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
             it.copy(
                 status = "",
                 liveSteps = emptyList(),
+                streamingText = "",
+                streamingThinking = "",
                 isScreenControlling = false,
                 screenControlAction = null,
                 queuedPrompts = emptyList(),
@@ -1933,6 +2057,8 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
             }
             _uiState.update {
                 it.copy(
+                    streamingText = "",
+                    streamingThinking = "",
                     currentAssistAnswer = if (it.isAssistMode) textToShow else null,
                     lastAnswerWasOrbiTools = isOrbiTools,
                     lastOrbiToolsPrompt = if (isOrbiTools) sourcePrompt else null,
@@ -1943,6 +2069,8 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
             _uiState.update {
                 it.copy(
                     turns = it.turns + assistantTurn,
+                    streamingText = "",
+                    streamingThinking = "",
                     currentAssistAnswer = textToShow,
                     lastAnswerWasOrbiTools = isOrbiTools,
                     lastOrbiToolsPrompt = if (isOrbiTools) sourcePrompt else null,
@@ -2043,13 +2171,23 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
     }
 
     private fun persistCurrentChat() {
-        val turns = _uiState.value.turns
+        val state = _uiState.value
+        val turns = state.turns
         val firstUser = turns.firstOrNull { it.role == "user" } ?: return
         val rawTitle = firstUser.text.ifBlank {
-            firstUser.attachments.firstOrNull()?.name ?: _uiState.value.lang.t("Attachment", "Liite")
+            firstUser.attachments.firstOrNull()?.name ?: state.lang.t("Attachment", "Liite")
         }
         chatUpdated = System.currentTimeMillis()
-        chatStore.save(Chat(chatId, ChatStore.title(rawTitle), chatUpdated, turns))
+        chatStore.save(
+            Chat(
+                id = chatId,
+                title = ChatStore.title(rawTitle),
+                updated = chatUpdated,
+                turns = turns,
+                providerId = state.settings.provider.id,
+                modelId = state.settings.model,
+            )
+        )
         prefs.lastChatId = chatId
         refreshChats()
     }
@@ -2057,12 +2195,22 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
     private fun persistAssistSavedChat() {
         val savedId = assistSavedChatId ?: return
         val firstUser = assistTurns.firstOrNull { it.role == "user" } ?: return
+        val state = _uiState.value
         val rawTitle = firstUser.text.ifBlank {
-            firstUser.attachments.firstOrNull()?.name ?: _uiState.value.lang.t("Attachment", "Liite")
+            firstUser.attachments.firstOrNull()?.name ?: state.lang.t("Attachment", "Liite")
         }
         val now = System.currentTimeMillis()
         val title = ChatStore.title(rawTitle)
-        chatStore.save(Chat(savedId, title, now, assistTurns))
+        chatStore.save(
+            Chat(
+                id = savedId,
+                title = title,
+                updated = now,
+                turns = assistTurns,
+                providerId = state.settings.provider.id,
+                modelId = state.settings.model,
+            )
+        )
         prefs.assistChatId = savedId
         if (chatId == savedId) {
             chatUpdated = now

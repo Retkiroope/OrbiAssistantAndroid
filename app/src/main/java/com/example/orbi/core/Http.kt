@@ -29,6 +29,41 @@ object OkHttpPost : HttpPost {
         }
     }
 
+    /**
+     * Streams an SSE HTTP response line by line.
+     * On 2xx responses, invokes [onLine] for every line as it arrives and returns (code, "").
+     * On non-2xx responses, reads and returns (code, errorBody) so callers can run retry/error logic.
+     */
+    fun postStream(
+        url: String,
+        headers: Map<String, String>,
+        body: String,
+        onLine: (String) -> Unit,
+    ): Pair<Int, String> {
+        val builder = Request.Builder()
+            .url(url)
+            .post(body.toRequestBody(jsonMediaType))
+        headers.forEach { (k, v) -> builder.header(k, v) }
+        val call = client.newCall(builder.build())
+        call.execute().use { response ->
+            val code = response.code
+            val respBody = response.body ?: return code to ""
+            if (code !in 200..299) {
+                return code to respBody.string()
+            }
+            val source = respBody.source()
+            while (true) {
+                if (Thread.currentThread().isInterrupted) {
+                    call.cancel()
+                    break
+                }
+                val line = source.readUtf8Line() ?: break
+                onLine(line)
+            }
+            return code to ""
+        }
+    }
+
     fun get(url: String, headers: Map<String, String>): Pair<Int, String> {
         val builder = Request.Builder()
             .url(url)

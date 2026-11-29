@@ -24,6 +24,7 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ExpandLess
 import androidx.compose.material.icons.filled.ExpandMore
@@ -332,7 +333,8 @@ fun FloatingTimersRow(
 }
 
 /**
- * Expandable Live Steps pill showing active tool progress / busy-wait retry countdown + elapsed time.
+ * Expandable Live Steps pill showing active tool/model progress, live step trail, and elapsed time.
+ * Defaults to expanded while thinking so users immediately see real-time progress steps.
  */
 @Composable
 fun LiveStepsPill(
@@ -340,14 +342,15 @@ fun LiveStepsPill(
     status: String,
     steps: List<LiveStep>,
     modifier: Modifier = Modifier,
+    streamingThinking: String = "",
 ) {
     val ext = OrbiThemeTokens.extended
-    var expanded by remember { mutableStateOf(false) }
+    var expanded by remember { mutableStateOf(true) }
     var nowMs by remember { mutableLongStateOf(System.currentTimeMillis()) }
 
-    LaunchedEffect(status, steps.size) {
+    LaunchedEffect(status.isNotBlank()) {
         if (status.isBlank()) {
-            expanded = false
+            expanded = true
             return@LaunchedEffect
         }
         while (true) {
@@ -368,6 +371,7 @@ fun LiveStepsPill(
         }
         val firstStart = steps.firstOrNull()?.startedAtMs ?: nowMs
         val elapsedSec = ((nowMs - firstStart) / 1000L).coerceAtLeast(0L)
+        val hasDetails = steps.size > 1 || streamingThinking.isNotBlank()
 
         Column(
             modifier = modifier
@@ -380,7 +384,7 @@ fun LiveStepsPill(
                     .clip(RoundedCornerShape(100))
                     .background(MaterialTheme.colorScheme.surfaceVariant)
                     .border(1.dp, statusColor.copy(alpha = 0.45f), RoundedCornerShape(100))
-                    .clickable(enabled = steps.size > 1) { expanded = !expanded }
+                    .clickable(enabled = hasDetails) { expanded = !expanded }
                     .padding(horizontal = 12.dp, vertical = 6.dp)
                     .testTag("live_steps_pill"),
                 verticalAlignment = Alignment.CenterVertically,
@@ -398,6 +402,7 @@ fun LiveStepsPill(
                     color = statusColor,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
+                    modifier = Modifier.weight(1f, fill = false),
                 )
                 if (orb == OrbState.THINKING && elapsedSec > 0) {
                     Text(
@@ -406,7 +411,7 @@ fun LiveStepsPill(
                         color = statusColor.copy(alpha = 0.78f),
                     )
                 }
-                if (steps.size > 1) {
+                if (hasDetails) {
                     Icon(
                         imageVector = if (expanded) Icons.Filled.ExpandLess else Icons.Filled.ExpandMore,
                         contentDescription = null,
@@ -416,21 +421,62 @@ fun LiveStepsPill(
                 }
             }
 
-            AnimatedVisibility(visible = expanded && steps.size > 1) {
+            AnimatedVisibility(visible = expanded && hasDetails) {
+                val visibleSteps = if (steps.size > 6) steps.takeLast(6) else steps
                 Column(
                     modifier = Modifier
+                        .fillMaxWidth()
                         .padding(top = 6.dp)
                         .clip(RoundedCornerShape(14.dp))
                         .background(MaterialTheme.colorScheme.surface)
                         .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
-                        .padding(horizontal = 12.dp, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(4.dp),
+                        .padding(horizontal = 12.dp, vertical = 8.dp)
+                        .testTag("live_steps_trail"),
+                    verticalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    steps.forEachIndexed { idx, step ->
+                    visibleSteps.forEachIndexed { idx, step ->
+                        val isCurrent = idx == visibleSteps.lastIndex && orb == OrbState.THINKING
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(7.dp),
+                        ) {
+                            if (isCurrent) {
+                                Box(
+                                    Modifier
+                                        .size(7.dp)
+                                        .clip(CircleShape)
+                                        .background(statusColor)
+                                )
+                            } else {
+                                Icon(
+                                    imageVector = Icons.Filled.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                            }
+                            Text(
+                                text = step.label,
+                                style = MaterialTheme.typography.labelSmall,
+                                color = if (isCurrent) statusColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                        }
+                    }
+                    if (streamingThinking.isNotBlank()) {
+                        val snippet = streamingThinking
+                            .replace(Regex("\\s+"), " ")
+                            .trim()
+                            .takeLast(140)
                         Text(
-                            text = "${idx + 1}. ${step.label}",
-                            style = MaterialTheme.typography.labelSmall,
-                            color = if (idx == steps.lastIndex) statusColor else MaterialTheme.colorScheme.onSurfaceVariant,
+                            text = snippet,
+                            style = MaterialTheme.typography.labelSmall.copy(fontStyle = FontStyle.Italic),
+                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.padding(top = 2.dp),
                         )
                     }
                 }

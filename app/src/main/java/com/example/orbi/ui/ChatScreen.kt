@@ -39,6 +39,7 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
@@ -71,8 +72,6 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.OutlinedTextField
-import androidx.compose.material3.OutlinedTextFieldDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -84,8 +83,10 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
@@ -138,9 +139,12 @@ fun ChatScreen(
     val ext = OrbiThemeTokens.extended
     val listState = rememberLazyListState()
 
-    LaunchedEffect(state.turns.size) {
-        if (state.turns.isNotEmpty()) {
-            listState.animateScrollToItem(state.turns.lastIndex)
+    val showStreamingBubble = state.orb == OrbState.THINKING && state.streamingText.isNotBlank()
+
+    LaunchedEffect(state.turns.size, showStreamingBubble) {
+        val totalItems = state.turns.size + if (showStreamingBubble) 1 else 0
+        if (totalItems > 0) {
+            listState.animateScrollToItem(totalItems - 1)
         }
     }
 
@@ -398,6 +402,15 @@ fun ChatScreen(
                             turnIndex = idx,
                         )
                     }
+                    if (showStreamingBubble) {
+                        item(key = "streaming_live_bubble") {
+                            StreamingAssistantBubble(
+                                text = state.streamingText,
+                                modelLabel = Models.shortLabel(state.settings.model),
+                                lang = lang,
+                            )
+                        }
+                    }
                 }
             }
         }
@@ -407,6 +420,7 @@ fun ChatScreen(
             orb = state.orb,
             status = state.status,
             steps = state.liveSteps,
+            streamingThinking = state.streamingThinking,
         )
 
         // Queued follow-up prompts bar
@@ -718,6 +732,7 @@ private fun MessageBubble(
                     RichMarkdownText(
                         markdown = turn.text,
                         textColor = MaterialTheme.colorScheme.onSurface,
+                        lang = lang,
                     )
                 }
             }
@@ -808,6 +823,89 @@ private fun MessageBubble(
 }
 
 @Composable
+private fun StreamingAssistantBubble(
+    text: String,
+    modelLabel: String,
+    lang: Lang,
+) {
+    val ext = OrbiThemeTokens.extended
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("streaming_assistant_bubble"),
+        horizontalAlignment = Alignment.Start,
+    ) {
+        Box(
+            modifier = Modifier
+                .widthIn(max = 340.dp)
+                .clip(
+                    RoundedCornerShape(
+                        topStart = 20.dp,
+                        topEnd = 20.dp,
+                        bottomStart = 6.dp,
+                        bottomEnd = 20.dp,
+                    )
+                )
+                .background(MaterialTheme.colorScheme.surface)
+                .border(
+                    width = 1.dp,
+                    color = ext.thinking.copy(alpha = 0.45f),
+                    shape = RoundedCornerShape(
+                        topStart = 20.dp,
+                        topEnd = 20.dp,
+                        bottomStart = 6.dp,
+                        bottomEnd = 20.dp,
+                    ),
+                )
+                .padding(horizontal = 14.dp, vertical = 11.dp),
+        ) {
+            // Show readable live preview; trim very long streaming code fences to last ~28 lines so scroll stays smooth
+            val preview = remember(text) {
+                val fenceCount = Regex("(?m)^```").findAll(text).count()
+                if (fenceCount % 2 == 1) {
+                    val lastFence = text.lastIndexOf("```")
+                    val before = text.substring(0, lastFence).trimEnd()
+                    val codePart = text.substring(lastFence)
+                    val codeLines = codePart.lines()
+                    val clippedCode = if (codeLines.size > 24) {
+                        val header = codeLines.first()
+                        val tail = codeLines.takeLast(18).joinToString("\n")
+                        "$header\n// … (${codeLines.size - 1} ${lang.t("lines so far", "riviä kirjoitettu")})\n$tail\n```"
+                    } else {
+                        "$codePart\n```"
+                    }
+                    if (before.isNotBlank()) "$before\n\n$clippedCode" else clippedCode
+                } else {
+                    text
+                }
+            }
+            Text(
+                text = preview,
+                style = MaterialTheme.typography.bodyMedium,
+                color = MaterialTheme.colorScheme.onSurface,
+            )
+        }
+        Row(
+            modifier = Modifier.padding(top = 4.dp, start = 6.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Box(
+                Modifier
+                    .size(6.dp)
+                    .clip(CircleShape)
+                    .background(ext.thinking)
+            )
+            Text(
+                text = "$modelLabel · ${lang.t("Live", "Suora")}",
+                style = MaterialTheme.typography.labelSmall,
+                color = ext.thinking,
+            )
+        }
+    }
+}
+
+@Composable
 private fun ComposerDock(
     state: OrbiUiState,
     withMic: (() -> Unit) -> Boolean,
@@ -886,40 +984,133 @@ private fun ComposerDock(
             )
         }
 
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            verticalAlignment = Alignment.Bottom,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        var inputFocused by remember { mutableStateOf(false) }
+        val boxBorderColor by animateColorAsState(
+            targetValue = when {
+                listening -> MaterialTheme.colorScheme.primary
+                inputFocused -> MaterialTheme.colorScheme.primary.copy(alpha = 0.85f)
+                else -> MaterialTheme.colorScheme.outline
+            },
+            label = "composer_border",
+        )
+        val micBg by animateColorAsState(
+            targetValue = if (listening) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
+            label = "mic_bg",
+        )
+        val canQueueOrSend = (state.draft.isNotBlank() || state.pendingAttachments.isNotEmpty()) && !listening
+        val showStopPrimary = !canQueueOrSend && (busy || listening)
+        val showSecondaryStop = canQueueOrSend && busy
+
+        // Unified 2-row chat composer box: full-width text input on top, integrated controls below
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(24.dp))
+                .background(MaterialTheme.colorScheme.surface)
+                .border(
+                    width = if (inputFocused || listening) 1.5.dp else 1.dp,
+                    color = boxBorderColor,
+                    shape = RoundedCornerShape(24.dp),
+                ),
         ) {
-            IconButton(
-                onClick = onNewChat,
+            // Full-width text input area
+            Box(
                 modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .testTag("new_chat_button"),
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 16.dp, top = 13.dp, bottom = 4.dp),
             ) {
-                Icon(
-                    imageVector = Icons.Filled.Add,
-                    contentDescription = lang.t("New chat", "Uusi keskustelu"),
-                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                BasicTextField(
+                    value = state.draft,
+                    onValueChange = onUpdateDraft,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .onFocusChanged { inputFocused = it.isFocused }
+                        .testTag("chat_draft_input"),
+                    maxLines = 6,
+                    textStyle = MaterialTheme.typography.bodyLarge.copy(
+                        color = MaterialTheme.colorScheme.onSurface,
+                    ),
+                    cursorBrush = SolidColor(MaterialTheme.colorScheme.primary),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
+                    keyboardActions = KeyboardActions(
+                        onSend = {
+                            if (state.draft.isNotBlank() || state.pendingAttachments.isNotEmpty()) {
+                                onSendDraft()
+                            }
+                        }
+                    ),
+                    decorationBox = { innerTextField ->
+                        Box(modifier = Modifier.fillMaxWidth()) {
+                            if (state.draft.isEmpty()) {
+                                Text(
+                                    text = if (busy) {
+                                        lang.t("Queue next message…", "Lisää seuraava jonoon…")
+                                    } else if (state.pendingAttachments.isNotEmpty()) {
+                                        lang.t("Ask about attachment…", "Kysy liitteestä…")
+                                    } else {
+                                        lang.t("Message Orbi…", "Viesti Orbille…")
+                                    },
+                                    style = MaterialTheme.typography.bodyLarge,
+                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                            }
+                            innerTextField()
+                        }
+                    },
                 )
             }
 
-            OutlinedTextField(
-                value = state.draft,
-                onValueChange = onUpdateDraft,
+            // Integrated action bar inside the chat box: [+ New] [Attach]  ···  [Stop?] [Mic] [Send/Stop]
+            Row(
                 modifier = Modifier
-                    .weight(1f)
-                    .testTag("chat_draft_input"),
-                maxLines = 5,
-                leadingIcon = {
-                    Box {
-                        IconButton(
-                            onClick = { showAttachMenu = true },
+                    .fillMaxWidth()
+                    .padding(start = 6.dp, end = 6.dp, bottom = 6.dp, top = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                IconButton(
+                    onClick = onNewChat,
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("new_chat_button"),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(36.dp)
+                            .clip(CircleShape)
+                            .background(MaterialTheme.colorScheme.surfaceVariant),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Add,
+                            contentDescription = lang.t("New chat", "Uusi keskustelu"),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+
+                Box {
+                    IconButton(
+                        onClick = { showAttachMenu = true },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("attach_button"),
+                    ) {
+                        Box(
                             modifier = Modifier
-                                .size(48.dp)
-                                .testTag("attach_button"),
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (state.pendingAttachments.isNotEmpty()) {
+                                        MaterialTheme.colorScheme.primaryContainer
+                                    } else {
+                                        Color.Transparent
+                                    }
+                                ),
+                            contentAlignment = Alignment.Center,
                         ) {
                             Icon(
                                 imageVector = Icons.Filled.AttachFile,
@@ -932,181 +1123,183 @@ private fun ComposerDock(
                                 modifier = Modifier.size(20.dp),
                             )
                         }
-                        DropdownMenu(
-                            expanded = showAttachMenu,
-                            onDismissRequest = { showAttachMenu = false },
-                            containerColor = MaterialTheme.colorScheme.surface,
-                        ) {
-                            DropdownMenuItem(
-                                text = { Text(lang.t("Photo from gallery", "Kuva galleriasta")) },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Outlined.PhotoLibrary,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                    )
-                                },
-                                onClick = {
-                                    showAttachMenu = false
-                                    runCatching {
-                                        photoPicker.launch(
-                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                        )
-                                    }
-                                },
-                                modifier = Modifier.testTag("attach_photo_option"),
-                            )
-                            DropdownMenuItem(
-                                text = { Text(lang.t("Take photo", "Ota kuva")) },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Outlined.PhotoCamera,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                    )
-                                },
-                                onClick = {
-                                    showAttachMenu = false
-                                    runCatching {
-                                        val (uri, _) = AttachmentProcessor.createCameraCaptureUri(ctx)
-                                        pendingCameraUri = uri
-                                        cameraLauncher.launch(uri)
-                                    }
-                                },
-                                modifier = Modifier.testTag("attach_camera_option"),
-                            )
-                            DropdownMenuItem(
-                                text = { Text(lang.t("Attach file", "Liitä tiedosto")) },
-                                leadingIcon = {
-                                    Icon(
-                                        imageVector = Icons.Outlined.Description,
-                                        contentDescription = null,
-                                        tint = MaterialTheme.colorScheme.primary,
-                                    )
-                                },
-                                onClick = {
-                                    showAttachMenu = false
-                                    runCatching { filePicker.launch(arrayOf("*/*")) }
-                                },
-                                modifier = Modifier.testTag("attach_file_option"),
-                            )
-                        }
                     }
-                },
-                placeholder = {
-                    Text(
-                        text = if (busy) {
-                            lang.t("Queue next message…", "Lisää seuraava jonoon…")
-                        } else if (state.pendingAttachments.isNotEmpty()) {
-                            lang.t("Ask about attachment…", "Kysy liitteestä…")
-                        } else {
-                            lang.t("Message Orbi…", "Viesti Orbille…")
-                        },
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                },
-                keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
-                keyboardActions = KeyboardActions(
-                    onSend = {
-                        if (state.draft.isNotBlank() || state.pendingAttachments.isNotEmpty()) {
-                            onSendDraft()
-                        }
-                    }
-                ),
-                shape = RoundedCornerShape(24.dp),
-                colors = OutlinedTextFieldDefaults.colors(
-                    focusedContainerColor = MaterialTheme.colorScheme.surface,
-                    unfocusedContainerColor = MaterialTheme.colorScheme.surface,
-                    focusedBorderColor = MaterialTheme.colorScheme.primary,
-                    unfocusedBorderColor = MaterialTheme.colorScheme.outline,
-                    cursorColor = MaterialTheme.colorScheme.primary,
-                    focusedTextColor = MaterialTheme.colorScheme.onSurface,
-                    unfocusedTextColor = MaterialTheme.colorScheme.onSurface,
-                ),
-            )
-
-            val micBg by animateColorAsState(
-                targetValue = if (listening) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant,
-                label = "mic_bg",
-            )
-            // Hybrid Tap-or-Hold mic:
-            // - Short tap (< 500ms) starts hands-free listening until silence or a second tap.
-            // - Long hold (>= 500ms) stops listening when released (walkie-talkie style).
-            // Avoids premature stopListening() that caused SpeechRecognizer Error 11.
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(micBg)
-                    .border(
-                        width = if (listening) 2.dp else 1.dp,
-                        color = if (listening) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outline,
-                        shape = CircleShape,
-                    )
-                    .pointerInput(Unit) {
-                        detectTapGestures(
-                            onPress = {
-                                if (currentListening) {
-                                    haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                    tryAwaitRelease()
-                                    currentOnTalkEnd()
-                                    return@detectTapGestures
+                    DropdownMenu(
+                        expanded = showAttachMenu,
+                        onDismissRequest = { showAttachMenu = false },
+                        containerColor = MaterialTheme.colorScheme.surface,
+                    ) {
+                        DropdownMenuItem(
+                            text = { Text(lang.t("Photo from gallery", "Kuva galleriasta")) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.PhotoLibrary,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            },
+                            onClick = {
+                                showAttachMenu = false
+                                runCatching {
+                                    photoPicker.launch(
+                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                    )
                                 }
-                                val downAt = SystemClock.elapsedRealtime()
-                                if (currentWithMic {
-                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
-                                        currentOnTalkStart()
-                                    }
-                                ) {
-                                    tryAwaitRelease()
-                                    if (SystemClock.elapsedRealtime() - downAt >= 500L) {
-                                        currentOnTalkEnd()
-                                    }
+                            },
+                            modifier = Modifier.testTag("attach_photo_option"),
+                        )
+                        DropdownMenuItem(
+                            text = { Text(lang.t("Take photo", "Ota kuva")) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.PhotoCamera,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            },
+                            onClick = {
+                                showAttachMenu = false
+                                runCatching {
+                                    val (uri, _) = AttachmentProcessor.createCameraCaptureUri(ctx)
+                                    pendingCameraUri = uri
+                                    cameraLauncher.launch(uri)
                                 }
-                            }
+                            },
+                            modifier = Modifier.testTag("attach_camera_option"),
+                        )
+                        DropdownMenuItem(
+                            text = { Text(lang.t("Attach file", "Liitä tiedosto")) },
+                            leadingIcon = {
+                                Icon(
+                                    imageVector = Icons.Outlined.Description,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                )
+                            },
+                            onClick = {
+                                showAttachMenu = false
+                                runCatching { filePicker.launch(arrayOf("*/*")) }
+                            },
+                            modifier = Modifier.testTag("attach_file_option"),
                         )
                     }
-                    .testTag("mic_hold_button"),
-                contentAlignment = Alignment.Center,
-            ) {
-                Icon(
-                    imageVector = Icons.Filled.Mic,
-                    contentDescription = lang.t("Tap or hold to talk", "Napauta tai pidä pohjassa puhuaksesi"),
-                    tint = if (listening) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
-                )
-            }
+                }
 
-            // When text or attachment is ready while busy, Send enqueues into the Prompt Queue!
-            // When input is empty and busy/listening, Stop cancels the current operation.
-            val canQueueOrSend = (state.draft.isNotBlank() || state.pendingAttachments.isNotEmpty()) && !listening
-            val showStop = !canQueueOrSend && (busy || listening)
+                Spacer(Modifier.weight(1f))
 
-            IconButton(
-                onClick = {
-                    if (showStop) onStop() else onSendDraft()
-                },
-                modifier = Modifier
-                    .size(48.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (showStop || canQueueOrSend) MaterialTheme.colorScheme.primary
-                        else MaterialTheme.colorScheme.surfaceVariant
-                    )
-                    .testTag("send_or_stop_button"),
-            ) {
-                Icon(
-                    imageVector = if (showStop) Icons.Filled.Stop else Icons.AutoMirrored.Filled.Send,
-                    contentDescription = when {
-                        showStop -> lang.t("Stop", "Pysäytä")
-                        busy -> lang.t("Queue message", "Lisää jonoon")
-                        else -> lang.t("Send", "Lähetä")
+                // Optional inline Stop button when user is typing a follow-up while Orbi is busy
+                if (showSecondaryStop) {
+                    IconButton(
+                        onClick = onStop,
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("composer_secondary_stop_button"),
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .size(36.dp)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.errorContainer),
+                            contentAlignment = Alignment.Center,
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Stop,
+                                contentDescription = lang.t("Stop", "Pysäytä"),
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(18.dp),
+                            )
+                        }
+                    }
+                }
+
+                // Hybrid Tap-or-Hold mic integrated into composer bar:
+                // - Short tap (< 500ms) starts hands-free listening until silence or a second tap.
+                // - Long hold (>= 500ms) stops listening when released (walkie-talkie style).
+                Box(
+                    modifier = Modifier
+                        .size(48.dp)
+                        .pointerInput(Unit) {
+                            detectTapGestures(
+                                onPress = {
+                                    if (currentListening) {
+                                        haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                        tryAwaitRelease()
+                                        currentOnTalkEnd()
+                                        return@detectTapGestures
+                                    }
+                                    val downAt = SystemClock.elapsedRealtime()
+                                    if (currentWithMic {
+                                            haptic.performHapticFeedback(HapticFeedbackType.LongPress)
+                                            currentOnTalkStart()
+                                        }
+                                    ) {
+                                        tryAwaitRelease()
+                                        if (SystemClock.elapsedRealtime() - downAt >= 500L) {
+                                            currentOnTalkEnd()
+                                        }
+                                    }
+                                }
+                            )
+                        }
+                        .testTag("mic_hold_button"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(micBg)
+                            .border(
+                                width = if (listening) 1.5.dp else 1.dp,
+                                color = if (listening) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.outlineVariant,
+                                shape = CircleShape,
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Mic,
+                            contentDescription = lang.t("Tap or hold to talk", "Napauta tai pidä pohjassa puhuaksesi"),
+                            tint = if (listening) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+
+                // Send / Stop primary action integrated into composer bar
+                IconButton(
+                    onClick = {
+                        if (showStopPrimary) onStop() else onSendDraft()
                     },
-                    tint = if (showStop || canQueueOrSend) MaterialTheme.colorScheme.onPrimary
-                    else MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+                    modifier = Modifier
+                        .size(48.dp)
+                        .testTag("send_or_stop_button"),
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .size(38.dp)
+                            .clip(CircleShape)
+                            .background(
+                                when {
+                                    showStopPrimary -> MaterialTheme.colorScheme.primary
+                                    canQueueOrSend -> MaterialTheme.colorScheme.primary
+                                    else -> MaterialTheme.colorScheme.surfaceVariant
+                                }
+                            ),
+                        contentAlignment = Alignment.Center,
+                    ) {
+                        Icon(
+                            imageVector = if (showStopPrimary) Icons.Filled.Stop else Icons.AutoMirrored.Filled.Send,
+                            contentDescription = when {
+                                showStopPrimary -> lang.t("Stop", "Pysäytä")
+                                busy -> lang.t("Queue message", "Lisää jonoon")
+                                else -> lang.t("Send", "Lähetä")
+                            },
+                            tint = if (showStopPrimary || canQueueOrSend) MaterialTheme.colorScheme.onPrimary
+                            else MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(19.dp),
+                        )
+                    }
+                }
             }
         }
     }

@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.selection.DisableSelection
 import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.ContentCopy
@@ -37,6 +38,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.example.orbi.core.Lang
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.OrbiThemeTokens
 
@@ -44,7 +46,7 @@ private sealed interface MdBlock {
     data class Heading(val level: Int, val text: String) : MdBlock
     data class Bullet(val text: String) : MdBlock
     data class Numbered(val number: String, val text: String) : MdBlock
-    data class Code(val lang: String, val content: String) : MdBlock
+    data class Code(val header: String, val content: String) : MdBlock
     data class Paragraph(val text: String) : MdBlock
 }
 
@@ -53,6 +55,7 @@ fun RichMarkdownText(
     markdown: String,
     modifier: Modifier = Modifier,
     textColor: Color = MaterialTheme.colorScheme.onSurface,
+    lang: Lang = Lang.EN,
 ) {
     val blocks = remember(markdown) { parseBlocks(markdown) }
     val primary = MaterialTheme.colorScheme.primary
@@ -121,50 +124,63 @@ fun RichMarkdownText(
                     }
 
                     is MdBlock.Code -> {
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .clip(RoundedCornerShape(12.dp))
-                                .background(codeBg)
-                                .border(1.dp, borderSubtle, RoundedCornerShape(12.dp))
-                        ) {
-                            Row(
+                        val codeFile = remember(block.header, block.content) {
+                            AiCodeFile.fromFence(block.header, block.content)
+                        }
+                        if (codeFile.shouldShowAsFileCard) {
+                            DisableSelection {
+                                AiFileArtifactCard(
+                                    file = codeFile,
+                                    lang = lang,
+                                    textColor = textColor,
+                                )
+                            }
+                        } else {
+                            Column(
                                 modifier = Modifier
                                     .fillMaxWidth()
-                                    .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
-                                    .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween,
+                                    .clip(RoundedCornerShape(12.dp))
+                                    .background(codeBg)
+                                    .border(1.dp, borderSubtle, RoundedCornerShape(12.dp))
                             ) {
-                                Text(
-                                    text = block.lang.ifBlank { "code" }.uppercase(),
-                                    style = MaterialTheme.typography.labelSmall,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                                IconButton(
-                                    onClick = { clipboard.setText(AnnotatedString(block.content)) },
-                                    modifier = Modifier.size(36.dp),
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                                        .padding(start = 12.dp, end = 4.dp, top = 2.dp, bottom = 2.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween,
                                 ) {
-                                    Icon(
-                                        imageVector = Icons.Outlined.ContentCopy,
-                                        contentDescription = "Copy code",
-                                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.size(16.dp),
+                                    Text(
+                                        text = codeFile.language.ifBlank { "code" }.uppercase(),
+                                        style = MaterialTheme.typography.labelSmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
                                     )
+                                    IconButton(
+                                        onClick = { clipboard.setText(AnnotatedString(block.content)) },
+                                        modifier = Modifier.size(36.dp),
+                                    ) {
+                                        Icon(
+                                            imageVector = Icons.Outlined.ContentCopy,
+                                            contentDescription = lang.t("Copy code", "Kopioi koodi"),
+                                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                            modifier = Modifier.size(16.dp),
+                                        )
+                                    }
                                 }
+                                Text(
+                                    text = block.content,
+                                    style = MaterialTheme.typography.bodySmall.copy(
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontSize = 12.5.sp,
+                                        lineHeight = 18.sp,
+                                    ),
+                                    color = textColor,
+                                    modifier = Modifier
+                                        .horizontalScroll(rememberScrollState())
+                                        .padding(12.dp),
+                                )
                             }
-                            Text(
-                                text = block.content,
-                                style = MaterialTheme.typography.bodySmall.copy(
-                                    fontFamily = JetBrainsMonoFontFamily,
-                                    fontSize = 12.5.sp,
-                                    lineHeight = 18.sp,
-                                ),
-                                color = textColor,
-                                modifier = Modifier
-                                    .horizontalScroll(rememberScrollState())
-                                    .padding(12.dp),
-                            )
                         }
                     }
 

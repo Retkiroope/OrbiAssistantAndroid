@@ -356,6 +356,8 @@ data class Chat(
     val title: String,
     val updated: Long,
     val turns: List<Turn>,
+    val providerId: String? = null,
+    val modelId: String? = null,
 )
 
 data class TokenUsage(
@@ -386,6 +388,8 @@ data class Ask(
     val summaryVoice: Boolean = true,
     val attachments: List<PromptAttachment> = emptyList(),
     val onStep: (String) -> Unit = {},
+    val onStreamText: (String) -> Unit = {},
+    val onStreamThinking: (String) -> Unit = {},
 )
 
 interface Brain {

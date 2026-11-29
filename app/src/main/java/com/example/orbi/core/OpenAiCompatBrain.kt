@@ -146,9 +146,25 @@ class OpenAiCompatBrain(
         var usedModel = model
         val collectedThinking = mutableListOf<String>()
 
-        repeat(Brain.MAX_ROUNDS) {
-            val json = postWithRetry(headers, messages, includeTools, ask) { retryWithoutTools ->
-                includeTools = !retryWithoutTools
+        val modelShort = Models.shortLabel(model)
+        val streamTracker = StreamProgressTracker(ask, modelShort)
+
+        repeat(Brain.MAX_ROUNDS) { round ->
+            ask.onStep(
+                if (round == 0) {
+                    ask.lang.t("Connecting to $modelShort…", "Yhdistetään: $modelShort…")
+                } else {
+                    ask.lang.t("Processing tool results…", "Käsitellään työkalujen tuloksia…")
+                }
+            )
+            val json = if (http === OkHttpPost) {
+                postStreamWithRetry(headers, messages, includeTools, ask, streamTracker) { retryWithoutTools ->
+                    includeTools = !retryWithoutTools
+                }
+            } else {
+                postWithRetry(headers, messages, includeTools, ask) { retryWithoutTools ->
+                    includeTools = !retryWithoutTools
+                }
             }
 
             json.optString("model").takeIf { it.isNotBlank() }?.let { usedModel = it }
@@ -201,6 +217,176 @@ class OpenAiCompatBrain(
         throw BrainError(
             ask.lang.t("Stopped after too many tool steps.", "Pysähtyi: liian monta työvaihetta.")
         )
+    }
+
+    private fun postStreamWithRetry(
+        headers: Map<String, String>,
+        messages: JSONArray,
+        initialIncludeTools: Boolean,
+        ask: Ask,
+        tracker: StreamProgressTracker,
+        onToolsUnsupported: (Boolean) -> Unit,
+    ): JSONObject {
+        val lang = ask.lang
+        val maxRetries = RETRY_WAITS_SEC.size
+        var useTools = initialIncludeTools
+        var lastErr = ""
+
+        for (attempt in 0..maxRetries) {
+            val payload = JSONObject().apply {
+                put("model", model)
+                put("messages", messages)
+                put("stream", true)
+                if (useTools) {
+                    put("tools", toolDefinitions())
+                    put("tool_choice", "auto")
+                }
+            }.toString()
+
+            var respModel = model
+            val contentBuf = StringBuilder()
+            val reasonBuf = StringBuilder()
+            val tcIds = mutableMapOf<Int, String>()
+            val tcNames = mutableMapOf<Int, String>()
+            val tcArgs = mutableMapOf<Int, StringBuilder>()
+            var streamErr: String? = null
+
+            val (code, errBody) = try {
+                OkHttpPost.postStream(
+                    endpoint,
+                    headers + ("Accept" to "text/event-stream"),
+                    payload,
+                ) { rawLine ->
+                    val line = rawLine.trim()
+                    if (!line.startsWith("data:")) return@postStream
+                    val data = line.removePrefix("data:").trim()
+                    if (data.isEmpty() || data == "[DONE]") return@postStream
+                    val evt = runCatching { JSONObject(data) }.getOrNull() ?: return@postStream
+                    evt.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }?.let {
+                        streamErr = it
+                        return@postStream
+                    }
+                    evt.optString("model").takeIf { it.isNotBlank() }?.let { respModel = it }
+                    val delta = evt.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta")
+                        ?: return@postStream
+                    val rChunk = delta.optString("reasoning").ifEmpty { delta.optString("reasoning_content") }
+                    if (rChunk.isNotEmpty() && rChunk != "null") {
+                        reasonBuf.append(rChunk)
+                        tracker.onThinkingDelta(rChunk)
+                    }
+                    val cChunk = if (delta.isNull("content")) "" else delta.optString("content")
+                    if (cChunk.isNotEmpty()) {
+                        contentBuf.append(cChunk)
+                        tracker.onTextDelta(cChunk)
+                    }
+                    val tcArr = delta.optJSONArray("tool_calls")
+                    if (tcArr != null) {
+                        for (i in 0 until tcArr.length()) {
+                            val tc = tcArr.optJSONObject(i) ?: continue
+                            val idx = tc.optInt("index", i)
+                            tc.optString("id").takeIf { it.isNotBlank() }?.let { tcIds[idx] = it }
+                            val fn = tc.optJSONObject("function")
+                            fn?.optString("name")?.takeIf { it.isNotBlank() }?.let { fnName ->
+                                if (tcNames[idx] == null) {
+                                    ask.onStep(PhoneTools.step(fnName, lang))
+                                }
+                                tcNames[idx] = fnName
+                            }
+                            fn?.optString("arguments")?.takeIf { it.isNotEmpty() }?.let { argPart ->
+                                tcArgs.getOrPut(idx) { StringBuilder() }.append(argPart)
+                            }
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                throw BrainError(
+                    lang.t(
+                        "Network error contacting ${provider.displayName}: ${e.message}",
+                        "Verkkovirhe ${provider.displayName}-yhteydessä: ${e.message}",
+                    )
+                )
+            }
+
+            if (code in 200..299 && streamErr == null) {
+                tracker.flushFinalPreview()
+                val msgObj = JSONObject().apply {
+                    put("role", "assistant")
+                    put("content", contentBuf.toString())
+                    if (reasonBuf.isNotEmpty()) put("reasoning", reasonBuf.toString())
+                    if (tcNames.isNotEmpty()) {
+                        put(
+                            "tool_calls",
+                            JSONArray().apply {
+                                for (idx in tcNames.keys.sorted()) {
+                                    put(JSONObject().apply {
+                                        put("id", tcIds[idx] ?: "call_$idx")
+                                        put("type", "function")
+                                        put(
+                                            "function",
+                                            JSONObject().apply {
+                                                put("name", tcNames[idx].orEmpty())
+                                                put("arguments", tcArgs[idx]?.toString().orEmpty().ifBlank { "{}" })
+                                            }
+                                        )
+                                    })
+                                }
+                            }
+                        )
+                    }
+                }
+                return JSONObject().apply {
+                    put("model", respModel)
+                    put("choices", JSONArray().put(JSONObject().put("message", msgObj)))
+                }
+            }
+
+            val rawBody = streamErr ?: errBody
+            val json = runCatching { JSONObject(rawBody) }.getOrNull()
+            val errMsg = json?.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() } ?: streamErr ?: "HTTP $code"
+            if (useTools && (code == 400 || code == 404) &&
+                (errMsg.contains("tool", ignoreCase = true) || errMsg.contains("function", ignoreCase = true))
+            ) {
+                useTools = false
+                onToolsUnsupported(true)
+                continue
+            }
+
+            lastErr = when (code) {
+                401, 403 -> lang.t(
+                    "${provider.displayName} API key was rejected ($code). Check it in Settings.",
+                    "${provider.displayName} API -avain hylättiin ($code). Tarkista se Asetuksissa.",
+                )
+                402 -> lang.t(
+                    "${provider.displayName}: \"$model\" requires paid credits. Pick OpenRouter Auto Free or tap Refresh in Model Picker for currently free models.",
+                    "${provider.displayName}: \"$model\" vaatii maksullisia krediittejä. Valitse OpenRouter Auto Free tai hae ilmaiset mallit mallivalikosta.",
+                )
+                404 -> lang.t(
+                    "${provider.displayName} 404: \"$model\" is unavailable on your plan. Open Model Picker → ${provider.displayName} → Refresh to load live free models.",
+                    "${provider.displayName} 404: \"$model\" ei ole käytettävissä tililläsi. Avaa mallivalikko → ${provider.displayName} → Hae nähdäksesi toimivat mallit.",
+                )
+                429 -> lang.t(
+                    "${provider.displayName} rate limit reached (429): $errMsg",
+                    "${provider.displayName} -raja täynnä (429): $errMsg",
+                )
+                else -> "${provider.displayName} $code ($model): $errMsg"
+            }
+
+            if (code in RETRYABLE_CODES && attempt < maxRetries) {
+                val waitSec = RETRY_WAITS_SEC[attempt]
+                for (remaining in waitSec downTo 1) {
+                    ask.onStep(
+                        lang.t(
+                            "${provider.displayName} busy ($code) — retrying in ${remaining}s (${attempt + 1}/$maxRetries)…",
+                            "${provider.displayName} ruuhkainen ($code) — yritetään uudelleen ${remaining} s (${attempt + 1}/$maxRetries)…",
+                        )
+                    )
+                    sleep(1000L)
+                }
+                continue
+            }
+            break
+        }
+        throw BrainError(lastErr)
     }
 
     private fun postWithRetry(

@@ -110,8 +110,22 @@ class GeminiBrain(
         var totalOutputTokens = 0
         var totalCachedTokens = 0
 
-        repeat(Brain.MAX_ROUNDS) {
-            val data = post(system, contents, model, activeKeys, ask)
+        val modelShort = Models.shortLabel(model)
+        val streamTracker = StreamProgressTracker(ask, modelShort)
+
+        repeat(Brain.MAX_ROUNDS) { round ->
+            ask.onStep(
+                if (round == 0) {
+                    ask.lang.t("Connecting to $modelShort…", "Yhdistetään: $modelShort…")
+                } else {
+                    ask.lang.t("Processing tool results…", "Käsitellään työkalujen tuloksia…")
+                }
+            )
+            val data = if (http === OkHttpPost) {
+                postStream(system, contents, model, activeKeys, ask, streamTracker)
+            } else {
+                post(system, contents, model, activeKeys, ask)
+            }
 
             data.optJSONObject("usageMetadata")?.let { u ->
                 totalInputTokens += u.optInt("promptTokenCount", 0)
@@ -200,6 +214,167 @@ class GeminiBrain(
         throw BrainError(
             ask.lang.t("Stopped after too many tool steps.", "Pysähtyi: liian monta työvaihetta.")
         )
+    }
+
+    private fun postStream(
+        system: String,
+        contents: JSONArray,
+        targetModel: String,
+        keys: List<String>,
+        ask: Ask,
+        tracker: StreamProgressTracker,
+    ): JSONObject {
+        val lang = ask.lang
+        var lastErr = ""
+        val isGemma = targetModel.lowercase().startsWith("gemma-")
+        val body = JSONObject().apply {
+            if (!isGemma) {
+                put(
+                    "systemInstruction",
+                    JSONObject().apply {
+                        put("parts", JSONArray().put(JSONObject().put("text", system)))
+                    }
+                )
+                put("tools", declarations())
+            }
+            put("contents", contents)
+        }.toString()
+
+        for ((keyIndex, k) in keys.withIndex()) {
+            var code = 0
+            val maxRetries = RETRY_WAITS_SEC.size
+
+            for (attempt in 0..maxRetries) {
+                val textBuf = StringBuilder()
+                val thoughtBuf = StringBuilder()
+                val functionCallParts = mutableListOf<JSONObject>()
+                var latestUsage: JSONObject? = null
+                var latestModelVersion: String? = null
+                var latestPromptFeedback: JSONObject? = null
+
+                val (respCode, errText) = try {
+                    OkHttpPost.postStream(
+                        STREAM_API.format(targetModel),
+                        mapOf(
+                            "Content-Type" to "application/json",
+                            "Accept" to "text/event-stream",
+                            "x-goog-api-key" to k,
+                        ),
+                        body,
+                    ) { rawLine ->
+                        val line = rawLine.trim()
+                        if (!line.startsWith("data:")) return@postStream
+                        val payload = line.removePrefix("data:").trim()
+                        if (payload.isEmpty() || payload == "[DONE]") return@postStream
+                        val chunk = runCatching { JSONObject(payload) }.getOrNull() ?: return@postStream
+                        chunk.optJSONObject("usageMetadata")?.let { latestUsage = it }
+                        chunk.optString("modelVersion").takeIf { it.isNotBlank() }?.let { latestModelVersion = it }
+                        chunk.optJSONObject("promptFeedback")?.let { latestPromptFeedback = it }
+                        val cand = chunk.optJSONArray("candidates")?.optJSONObject(0) ?: return@postStream
+                        val parts = cand.optJSONObject("content")?.optJSONArray("parts") ?: return@postStream
+                        for (i in 0 until parts.length()) {
+                            val p = parts.optJSONObject(i) ?: continue
+                            when {
+                                p.optBoolean("thought", false) -> {
+                                    val t = p.optString("text")
+                                    if (t.isNotEmpty()) {
+                                        thoughtBuf.append(t)
+                                        tracker.onThinkingDelta(t)
+                                    }
+                                }
+                                p.has("functionCall") -> {
+                                    functionCallParts.add(p)
+                                    val fnName = p.optJSONObject("functionCall")?.optString("name").orEmpty()
+                                    if (fnName.isNotBlank()) {
+                                        ask.onStep(PhoneTools.step(fnName, lang))
+                                    }
+                                }
+                                p.has("text") -> {
+                                    val t = p.optString("text")
+                                    if (t.isNotEmpty()) {
+                                        textBuf.append(t)
+                                        tracker.onTextDelta(t)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                } catch (e: Exception) {
+                    throw BrainError(
+                        lang.t(
+                            "Network error contacting Google API: ${e.message}",
+                            "Verkkovirhe Google API -yhteydessä: ${e.message}",
+                        )
+                    )
+                }
+                code = respCode
+
+                if (code in 200..299) {
+                    tracker.flushFinalPreview()
+                    val mergedParts = JSONArray()
+                    if (thoughtBuf.isNotEmpty()) {
+                        mergedParts.put(JSONObject().apply {
+                            put("thought", true)
+                            put("text", thoughtBuf.toString())
+                        })
+                    }
+                    if (textBuf.isNotEmpty()) {
+                        mergedParts.put(JSONObject().put("text", textBuf.toString()))
+                    }
+                    functionCallParts.forEach { mergedParts.put(it) }
+                    return JSONObject().apply {
+                        latestUsage?.let { put("usageMetadata", it) }
+                        latestModelVersion?.let { put("modelVersion", it) }
+                        latestPromptFeedback?.let { put("promptFeedback", it) }
+                        if (mergedParts.length() > 0) {
+                            put(
+                                "candidates",
+                                JSONArray().put(
+                                    JSONObject().put(
+                                        "content",
+                                        JSONObject().apply {
+                                            put("role", "model")
+                                            put("parts", mergedParts)
+                                        }
+                                    )
+                                )
+                            )
+                        }
+                    }
+                }
+
+                val json = runCatching { JSONObject(errText) }.getOrNull()
+                val errMsg = json?.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() } ?: "HTTP $code"
+                lastErr = formatError(code, targetModel, errMsg, lang)
+
+                if (code == 429 && keyIndex < keys.lastIndex) {
+                    ask.onStep(
+                        lang.t(
+                            "Key 1 quota busy (429) — switching to Key 2…",
+                            "Avain 1 ruuhkainen (429) — vaihdetaan avaimeen 2…",
+                        )
+                    )
+                    break
+                }
+                if (code in RETRYABLE_CODES && attempt < maxRetries) {
+                    val hintedSec = parseRetryDelaySeconds(errText)
+                    val waitSec = (hintedSec ?: RETRY_WAITS_SEC[attempt]).coerceIn(1, 20)
+                    for (remaining in waitSec downTo 1) {
+                        ask.onStep(
+                            lang.t(
+                                "Busy ($code) — retrying in ${remaining}s (${attempt + 1}/$maxRetries)…",
+                                "Ruuhkaa ($code) — yritetään uudelleen ${remaining} s (${attempt + 1}/$maxRetries)…",
+                            )
+                        )
+                        sleep(1000L)
+                    }
+                    continue
+                }
+                break
+            }
+            if (code == 400 || code == 404) break
+        }
+        throw BrainError(lastErr)
     }
 
     private fun post(
@@ -319,6 +494,7 @@ class GeminiBrain(
         val BUSY_CODES = setOf(500, 503)
         val RETRYABLE_CODES = setOf(429, 500, 503)
         const val API = "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent"
+        const val STREAM_API = "https://generativelanguage.googleapis.com/v1beta/models/%s:streamGenerateContent?alt=sse"
         const val LIST_MODELS_API = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100"
 
         data class KeyTestResult(

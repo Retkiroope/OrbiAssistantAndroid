@@ -151,14 +151,29 @@ class ClaudeBrain(
         var totalCacheReadTokens = 0
         var totalCacheWriteTokens = 0
 
-        repeat(Brain.MAX_ROUNDS) {
+        val modelShort = Models.shortLabel(model)
+        val targetTag = if (useVertex) "$modelShort · Vertex" else modelShort
+        val streamTracker = StreamProgressTracker(ask, modelShort)
+
+        repeat(Brain.MAX_ROUNDS) { round ->
+            ask.onStep(
+                if (round == 0) {
+                    ask.lang.t("Connecting to $targetTag…", "Yhdistetään: $targetTag…")
+                } else {
+                    ask.lang.t("Processing tool results…", "Käsitellään työkalujen tuloksia…")
+                }
+            )
+            val useStream = http === OkHttpPost
             val requestBody = JSONObject().apply {
                 if (useVertex) {
                     put("anthropic_version", VERTEX_ANTHROPIC_VERSION)
                 } else {
                     put("model", model)
                 }
-                put("max_tokens", if (ask.spoken) 2048 else 4096)
+                put("max_tokens", 8192)
+                if (useStream) {
+                    put("stream", true)
+                }
                 put(
                     "system",
                     JSONArray().put(
@@ -173,7 +188,11 @@ class ClaudeBrain(
                 put("messages", messages)
             }.toString()
 
-            val json = postWithRetry(key, useVertex, requestBody, ask)
+            val json = if (useStream) {
+                postStreamWithRetry(key, useVertex, requestBody, ask, streamTracker)
+            } else {
+                postWithRetry(key, useVertex, requestBody, ask)
+            }
 
             json.optJSONObject("usage")?.let { u ->
                 totalInputTokens += u.optInt("input_tokens", 0)
@@ -251,6 +270,259 @@ class ClaudeBrain(
             ask.lang.t("Stopped after too many tool steps.", "Pysähtyi: liian monta työvaihetta.")
         )
     }
+
+    private fun postStreamWithRetry(
+        key: String,
+        useVertex: Boolean,
+        requestBody: String,
+        ask: Ask,
+        tracker: StreamProgressTracker,
+    ): JSONObject {
+        val lang = ask.lang
+        val maxRetries = RETRY_WAITS_SEC.size
+        var lastErr = ""
+
+        for (attempt in 0..maxRetries) {
+            val (url, headers) = if (useVertex) {
+                val cfg = vertex!!
+                val access = VertexAuth.getAccessToken(cfg.serviceAccountJson, lang)
+                val endpoint = try {
+                    VertexAuth.claudeStreamRawPredictUrl(access.projectId, cfg.region, model)
+                } catch (e: IllegalArgumentException) {
+                    throw BrainError(e.message ?: lang.t("Invalid Vertex AI model or project.", "Virheellinen Vertex AI -malli tai projekti."))
+                }
+                endpoint to mapOf(
+                    "Content-Type" to "application/json",
+                    "Accept" to "text/event-stream",
+                    "Authorization" to "Bearer ${access.token}",
+                )
+            } else {
+                API to mapOf(
+                    "Content-Type" to "application/json",
+                    "Accept" to "text/event-stream",
+                    "x-api-key" to key,
+                    "anthropic-version" to ANTHROPIC_VERSION,
+                )
+            }
+
+            var respModel = model
+            var stopReason = ""
+            var inTokens = 0
+            var outTokens = 0
+            var cacheRead = 0
+            var cacheWrite = 0
+            var streamErr: String? = null
+            val blockTypes = mutableMapOf<Int, String>()
+            val textBuffers = mutableMapOf<Int, StringBuilder>()
+            val thinkBuffers = mutableMapOf<Int, StringBuilder>()
+            val thinkSignatures = mutableMapOf<Int, StringBuilder>()
+            val toolIds = mutableMapOf<Int, String>()
+            val toolNames = mutableMapOf<Int, String>()
+            val toolJsonBuffers = mutableMapOf<Int, StringBuilder>()
+
+            val (code, errBody) = try {
+                OkHttpPost.postStream(url, headers, requestBody) { rawLine ->
+                    val line = rawLine.trim()
+                    if (!line.startsWith("data:")) return@postStream
+                    val payload = line.removePrefix("data:").trim()
+                    if (payload.isEmpty() || payload == "[DONE]") return@postStream
+                    val evt = runCatching { JSONObject(payload) }.getOrNull() ?: return@postStream
+                    when (evt.optString("type")) {
+                        "message_start" -> {
+                            val msg = evt.optJSONObject("message")
+                            msg?.optString("model")?.takeIf { it.isNotBlank() }?.let { respModel = it }
+                            msg?.optJSONObject("usage")?.let { u ->
+                                inTokens += u.optInt("input_tokens", 0)
+                                cacheRead += u.optInt("cache_read_input_tokens", 0)
+                                cacheWrite += u.optInt("cache_creation_input_tokens", 0)
+                            }
+                        }
+                        "content_block_start" -> {
+                            val idx = evt.optInt("index", blockTypes.size)
+                            val cb = evt.optJSONObject("content_block") ?: return@postStream
+                            val bType = cb.optString("type")
+                            blockTypes[idx] = bType
+                            when (bType) {
+                                "text" -> {
+                                    val initial = cb.optString("text")
+                                    textBuffers[idx] = StringBuilder(initial)
+                                    if (initial.isNotEmpty()) tracker.onTextDelta(initial)
+                                }
+                                "thinking" -> {
+                                    val initial = cb.optString("thinking")
+                                    thinkBuffers[idx] = StringBuilder(initial)
+                                    if (initial.isNotEmpty()) tracker.onThinkingDelta(initial)
+                                }
+                                "tool_use" -> {
+                                    val tName = cb.optString("name")
+                                    toolIds[idx] = cb.optString("id")
+                                    toolNames[idx] = tName
+                                    toolJsonBuffers[idx] = StringBuilder()
+                                    if (tName.isNotBlank()) {
+                                        ask.onStep(PhoneTools.step(tName, lang))
+                                    }
+                                }
+                            }
+                        }
+                        "content_block_delta" -> {
+                            val idx = evt.optInt("index", 0)
+                            val delta = evt.optJSONObject("delta") ?: return@postStream
+                            when (delta.optString("type")) {
+                                "text_delta" -> {
+                                    val chunk = delta.optString("text")
+                                    textBuffers.getOrPut(idx) { StringBuilder() }.append(chunk)
+                                    tracker.onTextDelta(chunk)
+                                }
+                                "thinking_delta" -> {
+                                    val chunk = delta.optString("thinking")
+                                    thinkBuffers.getOrPut(idx) { StringBuilder() }.append(chunk)
+                                    tracker.onThinkingDelta(chunk)
+                                }
+                                "signature_delta" -> {
+                                    val sig = delta.optString("signature")
+                                    thinkSignatures.getOrPut(idx) { StringBuilder() }.append(sig)
+                                }
+                                "input_json_delta" -> {
+                                    val partial = delta.optString("partial_json")
+                                    toolJsonBuffers.getOrPut(idx) { StringBuilder() }.append(partial)
+                                }
+                            }
+                        }
+                        "message_delta" -> {
+                            evt.optJSONObject("delta")?.optString("stop_reason")
+                                ?.takeIf { it.isNotBlank() }?.let { stopReason = it }
+                            evt.optJSONObject("usage")?.let { u ->
+                                val o = u.optInt("output_tokens", 0)
+                                if (o > 0) outTokens = o
+                            }
+                        }
+                        "error" -> {
+                            streamErr = evt.optJSONObject("error")?.optString("message")
+                                ?.takeIf { it.isNotBlank() } ?: "Claude stream error"
+                        }
+                    }
+                }
+            } catch (e: Exception) {
+                val targetName = if (useVertex) "Vertex AI Claude" else "Claude"
+                throw BrainError(
+                    lang.t(
+                        "Network error contacting $targetName: ${e.message}",
+                        "Verkkovirhe ($targetName): ${e.message}",
+                    )
+                )
+            }
+
+            if (code in 200..299 && streamErr == null) {
+                tracker.flushFinalPreview()
+                val contentArr = JSONArray()
+                for (idx in blockTypes.keys.sorted()) {
+                    when (blockTypes[idx]) {
+                        "thinking" -> {
+                            contentArr.put(JSONObject().apply {
+                                put("type", "thinking")
+                                put("thinking", thinkBuffers[idx]?.toString().orEmpty())
+                                thinkSignatures[idx]?.toString()?.takeIf { it.isNotEmpty() }?.let { put("signature", it) }
+                            })
+                        }
+                        "text" -> {
+                            contentArr.put(JSONObject().apply {
+                                put("type", "text")
+                                put("text", textBuffers[idx]?.toString().orEmpty())
+                            })
+                        }
+                        "tool_use" -> {
+                            val rawInput = toolJsonBuffers[idx]?.toString()?.trim().orEmpty()
+                            val parsedInput = runCatching {
+                                if (rawInput.isEmpty()) JSONObject() else JSONObject(rawInput)
+                            }.getOrElse { JSONObject() }
+                            contentArr.put(JSONObject().apply {
+                                put("type", "tool_use")
+                                put("id", toolIds[idx].orEmpty())
+                                put("name", toolNames[idx].orEmpty())
+                                put("input", parsedInput)
+                            })
+                        }
+                    }
+                }
+                return JSONObject().apply {
+                    put("model", respModel)
+                    put("stop_reason", stopReason)
+                    put("content", contentArr)
+                    put(
+                        "usage",
+                        JSONObject().apply {
+                            put("input_tokens", inTokens)
+                            put("output_tokens", outTokens)
+                            put("cache_read_input_tokens", cacheRead)
+                            put("cache_creation_input_tokens", cacheWrite)
+                        }
+                    )
+                }
+            }
+
+            val rawBody = streamErr ?: errBody
+            val json = runCatching { JSONObject(rawBody) }.getOrNull()
+            val errObj = json?.optJSONObject("error")
+                ?: runCatching { JSONArray(rawBody).optJSONObject(0)?.optJSONObject("error") }.getOrNull()
+            val errMsg = errObj?.optString("message")?.takeIf { it.isNotBlank() } ?: streamErr ?: "HTTP $code"
+            if (useVertex && code == 401 && attempt == 0) {
+                VertexAuth.clearTokenCache()
+                continue
+            }
+            lastErr = formatHttpError(code, errMsg, useVertex, lang)
+            if (code in RETRYABLE_CODES && attempt < maxRetries) {
+                val waitSec = RETRY_WAITS_SEC[attempt]
+                val label = if (useVertex) "Vertex Claude" else "Claude"
+                for (remaining in waitSec downTo 1) {
+                    ask.onStep(
+                        lang.t(
+                            "$label busy ($code) — retrying in ${remaining}s (${attempt + 1}/$maxRetries)…",
+                            "$label ruuhkainen ($code) — yritetään uudelleen ${remaining} s (${attempt + 1}/$maxRetries)…",
+                        )
+                    )
+                    sleep(1000L)
+                }
+                continue
+            }
+            break
+        }
+        throw BrainError(lastErr)
+    }
+
+    private fun formatHttpError(code: Int, errMsg: String, useVertex: Boolean, lang: Lang): String =
+        if (useVertex) {
+            when (code) {
+                401, 403 -> lang.t(
+                    "Vertex AI denied access ($code): $errMsg. Ensure the Service Account has the Vertex AI User role and Claude is enabled in Model Garden.",
+                    "Vertex AI esti pääsyn ($code): $errMsg. Varmista Vertex AI User -rooli ja että Claude on otettu käyttöön Model Gardenissa.",
+                )
+                404 -> lang.t(
+                    "Model \"$model\" not found in Vertex region \"${vertex?.region ?: "global"}\" (404). Try region \"global\" or check Model Garden model ID.",
+                    "Mallia \"$model\" ei löytynyt Vertex-alueelta \"${vertex?.region ?: "global"}\" (404). Kokeile aluetta \"global\" tai tarkista mallitunnus.",
+                )
+                429 -> lang.t(
+                    "Vertex AI quota limit (429): $errMsg. Try switching Vertex region (global / us-east5 / europe-west1) or check IAM → Quotas for aiplatform.googleapis.com.",
+                    "Vertex AI -kiintiöraja (429): $errMsg. Kokeile vaihtaa Vertex-aluetta (global / us-east5 / europe-west1) tai tarkista IAM → Quotas (aiplatform.googleapis.com).",
+                )
+                else -> "Vertex AI Claude $code: $errMsg"
+            }
+        } else {
+            when (code) {
+                401 -> lang.t(
+                    "Claude API key was not accepted. Check it in Settings.",
+                    "Claude API -avainta ei hyväksytty. Tarkista se Asetuksissa.",
+                )
+                429 -> lang.t(
+                    "Claude API rate limit reached. Try again shortly.",
+                    "Claude API -raja täynnä. Yritä hetken päästä.",
+                )
+                529 -> lang.t(
+                    "Claude servers are overloaded (529). Try again shortly.",
+                    "Clauden palvelimet ovat ruuhkaisia (529). Yritä hetken päästä.",
+                )
+                else -> "Claude API $code: $errMsg"
+            }
+        }
 
     private fun postWithRetry(
         key: String,

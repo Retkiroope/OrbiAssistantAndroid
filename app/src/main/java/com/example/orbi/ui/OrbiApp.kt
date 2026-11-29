@@ -30,6 +30,7 @@ import androidx.compose.material3.NavigationRailItemDefaults
 import androidx.compose.material3.Text
 import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -50,6 +51,12 @@ fun OrbiApp(
     val lang = state.lang
     var destination by remember { mutableStateOf(OrbiDestination.CHAT) }
     var showModelSheet by remember { mutableStateOf(false) }
+
+    LaunchedEffect(state.openChatNonce) {
+        if (state.openChatNonce > 0) {
+            destination = OrbiDestination.CHAT
+        }
+    }
 
     BackHandler(enabled = destination != OrbiDestination.CHAT) {
         destination = OrbiDestination.CHAT

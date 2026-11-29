@@ -653,10 +653,24 @@ class LocalLlmManager(private val appContext: Context) {
                 )
                 var currentInput = promptWithHistory
 
+                val tracker = if (!allowCloudEscalation) {
+                    com.example.orbi.core.StreamProgressTracker(ask, Models.shortLabel(modelId))
+                } else null
+
                 for (round in 1..MAX_LOCAL_TOOL_ROUNDS) {
                     val rawBuilder = StringBuilder()
+                    var hideStreamForTool = false
                     conv.sendMessageAsync(currentInput).collect { chunk ->
-                        rawBuilder.append(chunk.toString())
+                        val piece = chunk.toString()
+                        rawBuilder.append(piece)
+                        if (tracker != null && !hideStreamForTool) {
+                            val soFar = rawBuilder.toString().trimStart()
+                            if (soFar.startsWith("[[TOOL:", ignoreCase = true) || soFar.startsWith("[[")) {
+                                hideStreamForTool = true
+                            } else if (soFar.length >= 2) {
+                                tracker.onTextDelta(piece)
+                            }
+                        }
                     }
                     val raw = rawBuilder.toString().trim()
                     val (thought, cleaned) = extractThinkBlock(raw)
@@ -839,19 +853,33 @@ class LocalLlmManager(private val appContext: Context) {
         const val ESCALATE_MARKER = "[[ESCALATE_CLOUD]]"
         private val THINK_TAG_REGEX = Regex("<think>([\\s\\S]*?)</think>", RegexOption.IGNORE_CASE)
         private val TOOL_MARKER_REGEX = Regex("\\[\\[TOOL:([a-z0-9_]+)\\|(\\{[^\\n]*\\})\\]\\]", RegexOption.IGNORE_CASE)
-        private val COMPLEX_HINT_REGEX = Regex(
-            "(```|\\b(?:explain in detail|write an essay|write a story|refactor|debug|algorithm|architecture|compare|pros and cons|summarize this|translate this|selitä tarkasti|kirjoita essee|vertaile|koodaa|ohjelmoi)\\b)",
+        private val CLOUD_INTENT_REGEX = Regex(
+            "(```|\\b(?:create|make|build|generate|write|draft|design|code|program|script|game|snake|app|website|webpage|html|css|javascript|typescript|python|kotlin|java|rust|sql|json|csv|file|document|pdf|story|essay|poem|email|letter|recipe|workout|plan|explain|describe|analyze|analyse|compare|summarize|summarise|translate|debug|fix|refactor|improve|optimize|review|solve|recommend|suggest|difference|weather|news|price|stock|score|why|how does|how do|what is|who is|where is|tee|luo|rakenna|kirjoita|koodaa|ohjelmoi|peli|sovellus|verkkosivu|tiedosto|tarina|essee|sähköposti|resepti|suunnittele|selitä|vertaile|tiivistä|käännä|korjaa|ratkaise|suosittele|sää|uutiset|hinta|miksi|miten|mikä on|kuka on|missä on)\\b)",
+            RegexOption.IGNORE_CASE,
+        )
+
+        private val LOCAL_PHONE_COMMAND_REGEX = Regex(
+            "\\b(?:open|launch|start|play|pause|resume|stop|skip|next|previous|spotify|youtube|music|song|volume|louder|quieter|softer|mute|unmute|flashlight|torch|light|timer|alarm|clock|time|date|battery|storage|wifi|wi-fi|bluetooth|settings|display|brightness|sound|screen|tap|click|press|long press|scroll|swipe|type|paste|copy|clipboard|clear|home|back|recents|notifications|quick settings|lock|remember|recall|note|coin|dice|calculate|convert|avaa|käynnistä|soita|toista|tauko|jatka|pysäytä|seuraava|edellinen|musiikki|kappale|äänenvoimakkuus|kovemmalle|hiljemmalle|mykistä|taskulamppu|valo|ajastin|herätys|kello|aika|päivä|akku|tallennustila|asetukset|näyttö|ruutu|napauta|paina|vieritä|pyyhkäise|liitä|kopioi|leikepöytä|tyhjennä|koti|takaisin|ilmoitukset|lukitse|muista|muistiinpano|kolikko|noppa|laske|muunna)\\b",
+            RegexOption.IGNORE_CASE,
+        )
+
+        private val SIMPLE_GREETING_REGEX = Regex(
+            "^(?:hi|hello|hey|yo|thanks|thank you|thx|ok|okay|moi|hei|terve|moikka|kiitos|kiitti|okei)[!?.\\s]*$",
             RegexOption.IGNORE_CASE,
         )
 
         /**
-         * Fast pre-filter so long prompts, code blocks, or deep writing requests skip Local AI
-         * immediately and go straight to the user's cloud model without waiting to load RAM.
+         * Sub-millisecond pre-filter for Local-first smart routing when a cloud model is active.
+         * Only intercepts obvious short phone/device commands or tiny greetings so coding,
+         * creative, writing, file-generation, or general questions skip Local AI in 0 ms and
+         * go straight to the active cloud model without loading RAM.
          */
-        fun isTooComplexForLocalRouter(text: String): Boolean {
+        fun shouldTryLocalRouter(text: String): Boolean {
             val trimmed = text.trim()
-            if (trimmed.length > 260 || trimmed.count { it == '\n' } >= 3) return true
-            return COMPLEX_HINT_REGEX.containsMatchIn(trimmed)
+            if (trimmed.isEmpty() || trimmed.length > 110 || trimmed.contains('\n')) return false
+            if (SIMPLE_GREETING_REGEX.matches(trimmed)) return true
+            if (CLOUD_INTENT_REGEX.containsMatchIn(trimmed)) return false
+            return LOCAL_PHONE_COMMAND_REGEX.containsMatchIn(trimmed)
         }
     }
 }

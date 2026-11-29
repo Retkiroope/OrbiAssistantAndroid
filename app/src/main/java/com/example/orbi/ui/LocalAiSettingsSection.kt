@@ -184,8 +184,8 @@ internal fun LocalAiSettingsSection(
                 SettingsToggleRow(
                     label = lang.t("Local-first smart router (save credits)", "Paikallinen reititin (säästä krediittejä)"),
                     hint = lang.t(
-                        "Even when Claude, Gemini, or OpenRouter is active, Local AI handles simple phone actions first and automatically escalates complex questions to your cloud model.",
-                        "Vaikka Claude, Gemini tai OpenRouter on valittuna, paikallinen AI hoitaa yksinkertaiset puhelinkomennot ensin ja siirtää vaativammat kysymykset automaattisesti pilvimallille.",
+                        "Intercepts only clear phone commands in new chats. Coding, writing, files, and ongoing cloud conversations skip Local AI in 0 ms and stay on your cloud model.",
+                        "Sieppaa vain selkeät puhelinkomennot uusissa keskusteluissa. Koodaus, kirjoitus, tiedostot ja meneillään olevat pilvikeskustelut ohittavat paikallisen AI:n heti (0 ms).",
                     ),
                     checked = settings.localFirstRouter,
                     testTag = "local_first_router_switch",

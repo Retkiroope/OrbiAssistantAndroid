@@ -84,6 +84,15 @@ object VertexAuth {
         return "${endpointHost(cleanRegion)}/v1/projects/$cleanProject/locations/$cleanRegion/publishers/anthropic/models/$cleanModel:rawPredict"
     }
 
+    fun claudeStreamRawPredictUrl(projectId: String, region: String, modelId: String): String {
+        val cleanProject = projectId.trim()
+        val cleanRegion = sanitizeRegion(region)
+        val cleanModel = modelId.trim()
+        require(PROJECT_ID_REGEX.matches(cleanProject)) { "Invalid Google Cloud project_id format." }
+        require(MODEL_ID_REGEX.matches(cleanModel)) { "Invalid Vertex AI model ID format." }
+        return "${endpointHost(cleanRegion)}/v1/projects/$cleanProject/locations/$cleanRegion/publishers/anthropic/models/$cleanModel:streamRawPredict"
+    }
+
     fun parseAndValidate(rawJson: String, lang: Lang): Result<ServiceAccount> {
         val trimmed = rawJson.trim()
         if (trimmed.isEmpty()) {
