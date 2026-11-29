@@ -25,6 +25,27 @@ class ChatStore(private val file: File) {
                                 }
                             }
                         }
+                        val attArr = t.optJSONArray("attachments")
+                        val attachments = buildList {
+                            if (attArr != null) {
+                                for (k in 0 until attArr.length()) {
+                                    val a = attArr.optJSONObject(k) ?: continue
+                                    val name = a.optString("name").trim()
+                                    val mime = a.optString("mimeType").trim()
+                                    if (name.isNotEmpty() && mime.isNotEmpty()) {
+                                        add(
+                                            PromptAttachment(
+                                                id = a.optString("id").ifBlank { UUID.randomUUID().toString() },
+                                                name = name,
+                                                mimeType = mime,
+                                                sizeBytes = a.optLong("sizeBytes", 0L),
+                                                localPath = a.optString("localPath").takeIf { it.isNotBlank() && it != "null" },
+                                            )
+                                        )
+                                    }
+                                }
+                            }
+                        }
                         add(
                             Turn(
                                 id = t.optString("id").ifBlank { UUID.randomUUID().toString() },
@@ -35,6 +56,7 @@ class ChatStore(private val file: File) {
                                 timestamp = t.optLong("timestamp", obj.optLong("updated")),
                                 thinking = t.optString("thinking").takeIf { it.isNotBlank() && it != "null" },
                                 steps = steps,
+                                attachments = attachments,
                             )
                         )
                     }
@@ -77,6 +99,24 @@ class ChatStore(private val file: File) {
                     t.thinking?.takeIf { it.isNotBlank() }?.let { put("thinking", it) }
                     if (t.steps.isNotEmpty()) {
                         put("steps", JSONArray().apply { t.steps.forEach { put(it) } })
+                    }
+                    if (t.attachments.isNotEmpty()) {
+                        put(
+                            "attachments",
+                            JSONArray().apply {
+                                t.attachments.forEach { a ->
+                                    put(
+                                        JSONObject().apply {
+                                            put("id", a.id)
+                                            put("name", a.name)
+                                            put("mimeType", a.mimeType)
+                                            put("sizeBytes", a.sizeBytes)
+                                            a.localPath?.let { put("localPath", it) }
+                                        }
+                                    )
+                                }
+                            }
+                        )
                     }
                 })
             }

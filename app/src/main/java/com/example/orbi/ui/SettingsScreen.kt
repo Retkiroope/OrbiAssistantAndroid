@@ -805,13 +805,15 @@ private fun ApiKeysSettingsTab(
         KeyInputRow(
             label = lang.t("Gemini Key 1 (Free)", "Gemini-avain 1 (Ilmainen)"),
             hint = lang.t(
-                "Used in Free models mode (aistudio.google.com).",
-                "Käytössä ilmaismallitilassa (aistudio.google.com).",
+                "Used in Free models mode.",
+                "Käytössä ilmaismallitilassa.",
             ),
             configured = state.hasGeminiKey1,
             maskedPreview = state.geminiKey1Preview,
             lang = lang,
             testTagPrefix = "gemini_key_1",
+            keyUrlLabel = "aistudio.google.com/apikey",
+            keyUrl = "https://aistudio.google.com/apikey",
             onSave = { onSaveKey(Provider.GEMINI, it, 1) },
         )
 
@@ -827,6 +829,8 @@ private fun ApiKeysSettingsTab(
             maskedPreview = state.geminiKey2Preview,
             lang = lang,
             testTagPrefix = "gemini_key_2",
+            keyUrlLabel = "aistudio.google.com/apikey",
+            keyUrl = "https://aistudio.google.com/apikey",
             onSave = { onSaveKey(Provider.GEMINI, it, 2) },
         )
 
@@ -835,13 +839,15 @@ private fun ApiKeysSettingsTab(
         KeyInputRow(
             label = lang.t("OpenRouter Key", "OpenRouter-avain"),
             hint = lang.t(
-                "Free models via openrouter.ai.",
-                "Ilmaiset mallit osoitteesta openrouter.ai.",
+                "Free models via OpenRouter.",
+                "Ilmaiset mallit OpenRouterin kautta.",
             ),
             configured = state.hasOpenRouterKey,
             maskedPreview = state.openRouterKeyPreview,
             lang = lang,
             testTagPrefix = "openrouter_key_1",
+            keyUrlLabel = "openrouter.ai/keys",
+            keyUrl = "https://openrouter.ai/keys",
             onSave = { onSaveKey(Provider.OPENROUTER, it, 1) },
         )
 
@@ -850,13 +856,15 @@ private fun ApiKeysSettingsTab(
         KeyInputRow(
             label = lang.t("Claude Key", "Claude-avain"),
             hint = lang.t(
-                "Paid Anthropic models (console.anthropic.com).",
-                "Maksulliset Anthropic-mallit (console.anthropic.com).",
+                "Paid Anthropic models.",
+                "Maksulliset Anthropic-mallit.",
             ),
             configured = state.hasClaudeKey,
             maskedPreview = state.claudeKeyPreview,
             lang = lang,
             testTagPrefix = "claude_key_1",
+            keyUrlLabel = "console.anthropic.com",
+            keyUrl = "https://console.anthropic.com/settings/keys",
             onSave = { onSaveKey(Provider.CLAUDE, it, 1) },
         )
 

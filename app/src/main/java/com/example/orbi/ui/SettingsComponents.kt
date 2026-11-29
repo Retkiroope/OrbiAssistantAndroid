@@ -1,5 +1,7 @@
 package com.example.orbi.ui
 
+import android.content.Intent
+import android.net.Uri
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -20,6 +22,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.OpenInNew
 import androidx.compose.material.icons.filled.Delete
 import androidx.compose.material.icons.filled.Visibility
 import androidx.compose.material.icons.filled.VisibilityOff
@@ -44,11 +47,14 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.input.VisualTransformation
+import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -333,10 +339,14 @@ internal fun KeyInputRow(
     maskedPreview: String?,
     lang: Lang,
     testTagPrefix: String,
+    keyUrlLabel: String? = null,
+    keyUrl: String? = null,
     onSave: (String) -> Unit,
 ) {
     var text by remember { mutableStateOf("") }
     var visible by remember { mutableStateOf(false) }
+    val ctx = LocalContext.current
+    val uriHandler = LocalUriHandler.current
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(
@@ -375,10 +385,95 @@ internal fun KeyInputRow(
             color = MaterialTheme.colorScheme.onSurfaceVariant,
         )
 
+        if (!keyUrl.isNullOrBlank() || configured) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween,
+            ) {
+                if (!keyUrl.isNullOrBlank()) {
+                    val linkShape = RoundedCornerShape(10.dp)
+                    Box(
+                        modifier = Modifier
+                            .weight(1f, fill = false)
+                            .minimumInteractiveComponentSize()
+                            .clip(linkShape)
+                            .clickable {
+                                runCatching { uriHandler.openUri(keyUrl) }
+                                    .onFailure {
+                                        runCatching {
+                                            ctx.startActivity(
+                                                Intent(Intent.ACTION_VIEW, Uri.parse(keyUrl))
+                                                    .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+                                            )
+                                        }
+                                    }
+                            }
+                            .testTag("${testTagPrefix}_get_key_link"),
+                        contentAlignment = Alignment.CenterStart,
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            modifier = Modifier
+                                .clip(linkShape)
+                                .background(MaterialTheme.colorScheme.primary.copy(alpha = 0.10f))
+                                .border(
+                                    width = 1.dp,
+                                    color = MaterialTheme.colorScheme.primary.copy(alpha = 0.30f),
+                                    shape = linkShape,
+                                )
+                                .padding(horizontal = 10.dp, vertical = 6.dp),
+                        ) {
+                            Text(
+                                text = lang.t(
+                                    "Get key · ${keyUrlLabel ?: keyUrl}",
+                                    "Hae avain · ${keyUrlLabel ?: keyUrl}",
+                                ),
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = FontWeight.Medium,
+                                    textDecoration = TextDecoration.Underline,
+                                ),
+                                color = MaterialTheme.colorScheme.primary,
+                                maxLines = 1,
+                                softWrap = false,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f, fill = false),
+                            )
+                            Icon(
+                                imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                                contentDescription = lang.t("Open in browser", "Avaa selaimessa"),
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                    }
+                } else {
+                    Spacer(Modifier.weight(1f))
+                }
+                if (configured) {
+                    Spacer(Modifier.width(8.dp))
+                    IconButton(
+                        onClick = { onSave("") },
+                        modifier = Modifier
+                            .size(48.dp)
+                            .testTag("${testTagPrefix}_remove_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Delete,
+                            contentDescription = lang.t("Remove key", "Poista avain"),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                }
+            }
+        }
+
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
             OutlinedTextField(
                 value = text,
@@ -387,14 +482,18 @@ internal fun KeyInputRow(
                     .weight(1f)
                     .testTag("${testTagPrefix}_input"),
                 singleLine = true,
+                maxLines = 1,
                 placeholder = {
                     Text(
                         text = if (configured) {
-                            lang.t("Paste new key to replace", "Liitä uusi avain korvataksesi")
+                            lang.t("Replace API key…", "Korvaa API-avain…")
                         } else {
                             lang.t("Paste API key…", "Liitä API-avain…")
                         },
                         style = MaterialTheme.typography.bodySmall,
+                        maxLines = 1,
+                        softWrap = false,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 },
                 visualTransformation = if (visible) VisualTransformation.None else PasswordVisualTransformation(),
@@ -426,25 +525,14 @@ internal fun KeyInputRow(
                     containerColor = MaterialTheme.colorScheme.primary,
                     contentColor = MaterialTheme.colorScheme.onPrimary,
                 ),
-                contentPadding = PaddingValues(horizontal = 14.dp, vertical = 14.dp),
+                contentPadding = PaddingValues(horizontal = 16.dp, vertical = 14.dp),
                 modifier = Modifier.testTag("${testTagPrefix}_save_button"),
             ) {
-                Text(lang.t("Save", "Tallenna"))
-            }
-
-            if (configured) {
-                IconButton(
-                    onClick = { onSave("") },
-                    modifier = Modifier
-                        .size(44.dp)
-                        .testTag("${testTagPrefix}_remove_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Filled.Delete,
-                        contentDescription = lang.t("Remove key", "Poista avain"),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                Text(
+                    text = lang.t("Save", "Tallenna"),
+                    maxLines = 1,
+                    softWrap = false,
+                )
             }
         }
     }

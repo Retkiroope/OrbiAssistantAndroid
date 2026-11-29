@@ -30,17 +30,102 @@ class ClaudeBrain(
 
         val messages = JSONArray()
         for (t in ask.history) {
-            if (t.role == "note" || t.text.isBlank()) continue
+            if (t.role == "note") continue
+            val histText = buildString {
+                if (t.attachments.isNotEmpty()) {
+                    append("[Attached: ")
+                    append(t.attachments.joinToString(", ") { it.name })
+                    append("]")
+                    if (t.text.isNotBlank()) append('\n')
+                }
+                append(t.text)
+            }.trim()
+            if (histText.isBlank()) continue
             val role = if (t.role == "assistant") "assistant" else "user"
             messages.put(JSONObject().apply {
                 put("role", role)
-                put("content", t.text)
+                put("content", histText)
             })
         }
-        messages.put(JSONObject().apply {
-            put("role", "user")
-            put("content", SystemPrompt.tag(ask.text, ask.spoken))
-        })
+        val promptBody = ask.text.ifBlank {
+            ask.lang.t(
+                "Please inspect and help with the attached item(s).",
+                "Tutki liitteet ja auta niiden kanssa.",
+            )
+        }
+        val taggedPrompt = SystemPrompt.tag(promptBody, ask.spoken)
+        if (ask.attachments.isEmpty()) {
+            messages.put(JSONObject().apply {
+                put("role", "user")
+                put("content", taggedPrompt)
+            })
+        } else {
+            val contentBlocks = JSONArray()
+            for (att in ask.attachments) {
+                when {
+                    !att.textContent.isNullOrEmpty() -> {
+                        contentBlocks.put(
+                            JSONObject().apply {
+                                put("type", "text")
+                                put("text", "[Attached file: ${att.name}]\n```\n${att.textContent}\n```")
+                            }
+                        )
+                    }
+                    att.isImage && !att.base64Data.isNullOrEmpty() -> {
+                        val mediaType = when (att.mimeType.lowercase()) {
+                            "image/png", "image/webp", "image/gif", "image/jpeg" -> att.mimeType.lowercase()
+                            else -> "image/jpeg"
+                        }
+                        contentBlocks.put(
+                            JSONObject().apply {
+                                put("type", "image")
+                                put(
+                                    "source",
+                                    JSONObject().apply {
+                                        put("type", "base64")
+                                        put("media_type", mediaType)
+                                        put("data", att.base64Data)
+                                    }
+                                )
+                            }
+                        )
+                    }
+                    att.isPdf && !att.base64Data.isNullOrEmpty() -> {
+                        contentBlocks.put(
+                            JSONObject().apply {
+                                put("type", "document")
+                                put(
+                                    "source",
+                                    JSONObject().apply {
+                                        put("type", "base64")
+                                        put("media_type", "application/pdf")
+                                        put("data", att.base64Data)
+                                    }
+                                )
+                            }
+                        )
+                    }
+                    else -> {
+                        contentBlocks.put(
+                            JSONObject().apply {
+                                put("type", "text")
+                                put("text", "[Attached file: ${att.name} (${att.mimeType}) — binary format not directly supported by Claude API]")
+                            }
+                        )
+                    }
+                }
+            }
+            contentBlocks.put(
+                JSONObject().apply {
+                    put("type", "text")
+                    put("text", taggedPrompt)
+                }
+            )
+            messages.put(JSONObject().apply {
+                put("role", "user")
+                put("content", contentBlocks)
+            })
+        }
 
         val systemText = SystemPrompt.build(
             modelId = model,

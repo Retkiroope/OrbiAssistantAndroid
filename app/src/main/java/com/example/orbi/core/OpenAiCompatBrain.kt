@@ -45,16 +45,92 @@ class OpenAiCompatBrain(
                 put("content", systemText)
             })
             for (t in ask.history) {
-                if (t.role == "note" || t.text.isBlank()) continue
+                if (t.role == "note") continue
+                val histText = buildString {
+                    if (t.attachments.isNotEmpty()) {
+                        append("[Attached: ")
+                        append(t.attachments.joinToString(", ") { it.name })
+                        append("]")
+                        if (t.text.isNotBlank()) append('\n')
+                    }
+                    append(t.text)
+                }.trim()
+                if (histText.isBlank()) continue
                 put(JSONObject().apply {
                     put("role", if (t.role == "assistant") "assistant" else "user")
-                    put("content", t.text)
+                    put("content", histText)
                 })
             }
-            put(JSONObject().apply {
-                put("role", "user")
-                put("content", SystemPrompt.tag(ask.text, ask.spoken))
-            })
+            val promptBody = ask.text.ifBlank {
+                ask.lang.t(
+                    "Please inspect and help with the attached item(s).",
+                    "Tutki liitteet ja auta niiden kanssa.",
+                )
+            }
+            val taggedPrompt = SystemPrompt.tag(promptBody, ask.spoken)
+            if (ask.attachments.isEmpty()) {
+                put(JSONObject().apply {
+                    put("role", "user")
+                    put("content", taggedPrompt)
+                })
+            } else {
+                val contentParts = JSONArray()
+                for (att in ask.attachments) {
+                    when {
+                        !att.textContent.isNullOrEmpty() -> {
+                            contentParts.put(
+                                JSONObject().apply {
+                                    put("type", "text")
+                                    put("text", "[Attached file: ${att.name}]\n```\n${att.textContent}\n```")
+                                }
+                            )
+                        }
+                        att.isImage && !att.base64Data.isNullOrEmpty() -> {
+                            contentParts.put(
+                                JSONObject().apply {
+                                    put("type", "image_url")
+                                    put(
+                                        "image_url",
+                                        JSONObject().put("url", "data:${att.mimeType};base64,${att.base64Data}")
+                                    )
+                                }
+                            )
+                        }
+                        att.isPdf && !att.base64Data.isNullOrEmpty() -> {
+                            contentParts.put(
+                                JSONObject().apply {
+                                    put("type", "file")
+                                    put(
+                                        "file",
+                                        JSONObject().apply {
+                                            put("filename", att.name)
+                                            put("file_data", "data:application/pdf;base64,${att.base64Data}")
+                                        }
+                                    )
+                                }
+                            )
+                        }
+                        else -> {
+                            contentParts.put(
+                                JSONObject().apply {
+                                    put("type", "text")
+                                    put("text", "[Attached file: ${att.name} (${att.mimeType})]")
+                                }
+                            )
+                        }
+                    }
+                }
+                contentParts.put(
+                    JSONObject().apply {
+                        put("type", "text")
+                        put("text", taggedPrompt)
+                    }
+                )
+                put(JSONObject().apply {
+                    put("role", "user")
+                    put("content", contentParts)
+                })
+            }
         }
 
         val headers = buildMap {

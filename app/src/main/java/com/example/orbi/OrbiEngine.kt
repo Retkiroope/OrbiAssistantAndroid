@@ -1,6 +1,7 @@
 package com.example.orbi
 
 import android.app.Application
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import com.example.orbi.core.Ask
@@ -20,6 +21,7 @@ import com.example.orbi.core.Models
 import com.example.orbi.core.NoteStore
 import com.example.orbi.core.OpenAiCompatBrain
 import com.example.orbi.core.PhoneTools
+import com.example.orbi.core.PromptAttachment
 import com.example.orbi.core.Provider
 import com.example.orbi.core.QuickCommand
 import com.example.orbi.core.SpeechLearner
@@ -29,6 +31,7 @@ import com.example.orbi.core.WordToken
 import com.example.orbi.data.Prefs
 import com.example.orbi.data.SecureKeys
 import com.example.orbi.data.Settings
+import com.example.orbi.platform.AttachmentProcessor
 import com.example.orbi.platform.OrbiAccessibilityService
 import com.example.orbi.platform.OrbiFloatingOverlay
 import com.example.orbi.platform.OrbiForegroundService
@@ -66,6 +69,7 @@ data class QueuedPrompt(
     val id: String = UUID.randomUUID().toString(),
     val text: String,
     val spoken: Boolean = false,
+    val attachments: List<PromptAttachment> = emptyList(),
 )
 
 data class LiveStep(
@@ -79,6 +83,7 @@ data class OrbiUiState(
     val draft: String = "",
     val draftFromSpeech: Boolean = false,
     val draftTokens: List<WordToken> = emptyList(),
+    val pendingAttachments: List<PromptAttachment> = emptyList(),
     val confirmListening: Boolean = false,
     val status: String = "",
     val liveSteps: List<LiveStep> = emptyList(),
@@ -664,6 +669,57 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
         }
     }
 
+    fun addAttachmentsFromUris(uris: List<Uri>) {
+        if (uris.isEmpty()) return
+        val lang = _uiState.value.lang
+        scope.launch {
+            val currentCount = _uiState.value.pendingAttachments.size
+            val slots = (AttachmentProcessor.MAX_ATTACHMENTS - currentCount).coerceAtLeast(0)
+            if (slots == 0) {
+                addNote(
+                    lang.t(
+                        "You can attach up to ${AttachmentProcessor.MAX_ATTACHMENTS} files per message.",
+                        "Voit liittää enintään ${AttachmentProcessor.MAX_ATTACHMENTS} tiedostoa viestiin.",
+                    )
+                )
+                return@launch
+            }
+            val toImport = uris.take(slots)
+            val imported = mutableListOf<PromptAttachment>()
+            val errors = mutableListOf<String>()
+            withContext(Dispatchers.IO) {
+                for (uri in toImport) {
+                    val res = AttachmentProcessor.importUri(app, uri, lang)
+                    if (res.attachment != null) {
+                        imported.add(res.attachment)
+                    } else if (!res.error.isNullOrBlank()) {
+                        errors.add(res.error)
+                    }
+                }
+            }
+            if (imported.isNotEmpty()) {
+                _uiState.update { st ->
+                    st.copy(pendingAttachments = (st.pendingAttachments + imported).take(AttachmentProcessor.MAX_ATTACHMENTS))
+                }
+            }
+            if (uris.size > slots) {
+                errors.add(
+                    lang.t(
+                        "Limit is ${AttachmentProcessor.MAX_ATTACHMENTS} attachments per message.",
+                        "Raja on ${AttachmentProcessor.MAX_ATTACHMENTS} liitettä per viesti.",
+                    )
+                )
+            }
+            errors.forEach { addNote(it) }
+        }
+    }
+
+    fun removePendingAttachment(id: String) {
+        _uiState.update { st ->
+            st.copy(pendingAttachments = st.pendingAttachments.filterNot { it.id == id })
+        }
+    }
+
     fun cancelDraft() {
         stopConfirmListening()
         rawSpokenBaseline = null
@@ -673,6 +729,7 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                 draft = "",
                 draftFromSpeech = false,
                 draftTokens = emptyList(),
+                pendingAttachments = emptyList(),
             )
         }
     }
@@ -759,6 +816,7 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                 draft = "",
                 draftFromSpeech = false,
                 draftTokens = emptyList(),
+                pendingAttachments = emptyList(),
                 status = "",
                 liveSteps = emptyList(),
                 queuedPrompts = emptyList(),
@@ -790,6 +848,7 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                 draft = "",
                 draftFromSpeech = false,
                 draftTokens = emptyList(),
+                pendingAttachments = emptyList(),
                 lastLearnedBanner = null,
             )
         }
@@ -820,6 +879,7 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
         stopConfirmListening()
         val snapshot = _uiState.value
         val text = snapshot.draft.trim()
+        val attachments = snapshot.pendingAttachments
         val spoken = snapshot.draftFromSpeech
         val rawSpoken = rawSpokenBaseline
 
@@ -842,24 +902,25 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                 draft = "",
                 draftFromSpeech = false,
                 draftTokens = emptyList(),
+                pendingAttachments = emptyList(),
                 learnedCorrections = speechLearner.all(),
                 lastLearnedBanner = learnedMessage ?: it.lastLearnedBanner,
             )
         }
-        if (text.isNotEmpty()) {
-            send(text, spoken = spoken)
+        if (text.isNotEmpty() || attachments.isNotEmpty()) {
+            send(text, spoken = spoken, attachments = attachments)
         }
     }
 
-    fun send(raw: String, spoken: Boolean) {
+    fun send(raw: String, spoken: Boolean, attachments: List<PromptAttachment> = emptyList()) {
         val text = raw.trim()
         val snapshot = _uiState.value
-        if (text.isEmpty()) return
+        if (text.isEmpty() && attachments.isEmpty()) return
 
         val inAssist = snapshot.isAssistMode
-        val matchedCustom = customCommandStore.match(text)
+        val matchedCustom = if (attachments.isEmpty()) customCommandStore.match(text) else null
         val effectiveText = matchedCustom?.sentence ?: text
-        val fast = FastCommands.parse(effectiveText)
+        val fast = if (attachments.isEmpty()) FastCommands.parse(effectiveText) else null
         if (fast == Fast.NewChat) {
             if (inAssist) detachAssistChat() else newChat()
             return
@@ -877,7 +938,15 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
         // Prompt Queue: if Orbi is already busy thinking, enqueue instead of blocking!
         if (snapshot.isBusy) {
             _uiState.update {
-                it.copy(queuedPrompts = it.queuedPrompts + QueuedPrompt(text = text, spoken = spoken))
+                it.copy(
+                    queuedPrompts = it.queuedPrompts + QueuedPrompt(
+                        text = text.ifEmpty {
+                            attachments.joinToString(", ") { a -> a.name }
+                        },
+                        spoken = spoken,
+                        attachments = attachments,
+                    )
+                )
             }
             return
         }
@@ -888,7 +957,7 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
             newChat()
         }
 
-        val userTurn = Turn(role = "user", text = text, spoken = spoken)
+        val userTurn = Turn(role = "user", text = text, spoken = spoken, attachments = attachments)
         val history = if (inAssist) assistTurns else _uiState.value.turns
         val lang = _uiState.value.lang
         val initialStep = lang.t("Thinking…", "Mietitään…")
@@ -1056,14 +1125,31 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                     }
 
                     else -> if (_uiState.value.settings.provider == Provider.ORBI_TOOLS) {
-                        val hint = lang.t(
-                            "OrbiTools runs local phone commands only (no AI quota).\nTry: \"volume 30 and pause music\", \"mute in 10 minutes\", \"100 km to miles\", \"20% off 85\", \"flashlight on\", \"clipboard\", \"open wifi settings\", \"flip a coin\", \"roll d20\", \"timer 5 minutes\", \"alarm 07:30\", \"battery\", \"remember ...\", or \"open Spotify\".",
-                            "OrbiTools käyttää vain paikallisia työkaluja (ei AI-kiintiötä).\nKokeile: \"äänenvoimakkuus 30 ja tauko\", \"mykistä 10 minuutin päästä\", \"100 km maileiksi\", \"20% alennusta 85\", \"taskulamppu päälle\", \"leikepöytä\", \"avaa wifi asetukset\", \"heitä kolikkoa\", \"heitä noppaa\", \"ajastin 5 min\", \"herätys 07:30\", \"akku\" tai \"avaa Spotify\".",
-                        )
+                        val hint = if (attachments.isNotEmpty()) {
+                            lang.t(
+                                "OrbiTools runs local phone commands only and cannot inspect photos or files. Switch to Gemini, OpenRouter, or Claude in the model picker.",
+                                "OrbiTools käyttää vain paikallisia työkaluja eikä voi tutkia kuvia tai tiedostoja. Vaihda Gemini-, OpenRouter- tai Claude-malliin mallivalikosta.",
+                            )
+                        } else {
+                            lang.t(
+                                "OrbiTools runs local phone commands only (no AI quota).\nTry: \"volume 30 and pause music\", \"mute in 10 minutes\", \"100 km to miles\", \"20% off 85\", \"flashlight on\", \"clipboard\", \"open wifi settings\", \"flip a coin\", \"roll d20\", \"timer 5 minutes\", \"alarm 07:30\", \"battery\", \"remember ...\", or \"open Spotify\".",
+                                "OrbiTools käyttää vain paikallisia työkaluja (ei AI-kiintiötä).\nKokeile: \"äänenvoimakkuus 30 ja tauko\", \"mykistä 10 minuutin päästä\", \"100 km maileiksi\", \"20% alennusta 85\", \"taskulamppu päälle\", \"leikepöytä\", \"avaa wifi asetukset\", \"heitä kolikkoa\", \"heitä noppaa\", \"ajastin 5 min\", \"herätys 07:30\", \"akku\" tai \"avaa Spotify\".",
+                            )
+                        }
                         deliverAnswer(hint, "OrbiTools", spoken, thinking = null, steps = emptyList(), inAssist = inAssist)
                     } else {
                         val brain = buildBrain()
                         val s = _uiState.value.settings
+                        if (attachments.isNotEmpty()) {
+                            pushStep(lang.t("Reading attachment(s)…", "Luetaan liitteitä…"))
+                        }
+                        val hydratedAttachments = if (attachments.isNotEmpty()) {
+                            withContext(Dispatchers.IO) {
+                                attachments.map { AttachmentProcessor.hydrateForSend(it) }
+                            }
+                        } else {
+                            emptyList()
+                        }
                         val reply = withContext(Dispatchers.IO) {
                             brain.respond(
                                 Ask(
@@ -1074,6 +1160,7 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                                     notes = noteStore.all(),
                                     accessibilityEnabled = OrbiAccessibilityService.isEnabled,
                                     summaryVoice = s.voiceSummaryOnly,
+                                    attachments = hydratedAttachments,
                                     onStep = { stepText ->
                                         scope.launch { pushStep(stepText) }
                                     },
@@ -1123,7 +1210,7 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                     val next = _uiState.value.queuedPrompts.firstOrNull()
                     if (next != null) {
                         _uiState.update { it.copy(queuedPrompts = it.queuedPrompts.drop(1)) }
-                        scope.launch { send(next.text, next.spoken) }
+                        scope.launch { send(next.text, next.spoken, next.attachments) }
                     }
                 }
             }
@@ -1281,9 +1368,17 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
             }
             startConfirmListening()
         } else {
+            val attachments = _uiState.value.pendingAttachments
             rawSpokenBaseline = null
-            _uiState.update { it.copy(draft = "", draftFromSpeech = false, draftTokens = emptyList()) }
-            send(combinedCorrected, spoken = true)
+            _uiState.update {
+                it.copy(
+                    draft = "",
+                    draftFromSpeech = false,
+                    draftTokens = emptyList(),
+                    pendingAttachments = emptyList(),
+                )
+            }
+            send(combinedCorrected, spoken = true, attachments = attachments)
         }
     }
 
@@ -1416,8 +1511,11 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
     private fun persistCurrentChat() {
         val turns = _uiState.value.turns
         val firstUser = turns.firstOrNull { it.role == "user" } ?: return
+        val rawTitle = firstUser.text.ifBlank {
+            firstUser.attachments.firstOrNull()?.name ?: _uiState.value.lang.t("Attachment", "Liite")
+        }
         chatUpdated = System.currentTimeMillis()
-        chatStore.save(Chat(chatId, ChatStore.title(firstUser.text), chatUpdated, turns))
+        chatStore.save(Chat(chatId, ChatStore.title(rawTitle), chatUpdated, turns))
         prefs.lastChatId = chatId
         refreshChats()
     }
@@ -1425,8 +1523,11 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
     private fun persistAssistSavedChat() {
         val savedId = assistSavedChatId ?: return
         val firstUser = assistTurns.firstOrNull { it.role == "user" } ?: return
+        val rawTitle = firstUser.text.ifBlank {
+            firstUser.attachments.firstOrNull()?.name ?: _uiState.value.lang.t("Attachment", "Liite")
+        }
         val now = System.currentTimeMillis()
-        val title = ChatStore.title(firstUser.text)
+        val title = ChatStore.title(rawTitle)
         chatStore.save(Chat(savedId, title, now, assistTurns))
         prefs.assistChatId = savedId
         if (chatId == savedId) {

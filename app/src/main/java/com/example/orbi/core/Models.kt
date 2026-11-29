@@ -242,6 +242,19 @@ object Models {
     }
 }
 
+data class PromptAttachment(
+    val id: String = java.util.UUID.randomUUID().toString(),
+    val name: String,
+    val mimeType: String,
+    val sizeBytes: Long = 0L,
+    val localPath: String? = null,
+    val base64Data: String? = null,
+    val textContent: String? = null,
+) {
+    val isImage: Boolean get() = mimeType.startsWith("image/", ignoreCase = true)
+    val isPdf: Boolean get() = mimeType.equals("application/pdf", ignoreCase = true)
+}
+
 data class Turn(
     val id: String = java.util.UUID.randomUUID().toString(),
     val role: String,
@@ -251,6 +264,7 @@ data class Turn(
     val timestamp: Long = System.currentTimeMillis(),
     val thinking: String? = null,
     val steps: List<String> = emptyList(),
+    val attachments: List<PromptAttachment> = emptyList(),
 )
 
 data class Chat(
@@ -276,6 +290,7 @@ data class Ask(
     val notes: List<String>,
     val accessibilityEnabled: Boolean = false,
     val summaryVoice: Boolean = true,
+    val attachments: List<PromptAttachment> = emptyList(),
     val onStep: (String) -> Unit = {},
 )
 

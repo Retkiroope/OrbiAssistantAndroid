@@ -1,6 +1,10 @@
 package com.example.orbi.ui
 
+import android.net.Uri
 import android.os.SystemClock
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
 import androidx.compose.animation.fadeIn
@@ -42,6 +46,7 @@ import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material.icons.automirrored.filled.VolumeOff
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Add
+import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Close
@@ -50,12 +55,17 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.ContentCopy
+import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Key
+import androidx.compose.material.icons.outlined.PhotoCamera
+import androidx.compose.material.icons.outlined.PhotoLibrary
 import androidx.compose.material.icons.outlined.Settings
 import androidx.compose.material.icons.outlined.VolumeUp
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -66,7 +76,10 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -75,6 +88,7 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
@@ -88,6 +102,7 @@ import com.example.orbi.OrbiUiState
 import com.example.orbi.core.Lang
 import com.example.orbi.core.Models
 import com.example.orbi.core.Turn
+import com.example.orbi.platform.AttachmentProcessor
 import com.example.ui.theme.OrbiThemeTokens
 
 @Composable
@@ -96,6 +111,8 @@ fun ChatScreen(
     showNavIconsInHeader: Boolean,
     withMic: (() -> Unit) -> Boolean,
     onUpdateDraft: (String) -> Unit,
+    onAddAttachments: (List<Uri>) -> Unit,
+    onRemoveAttachment: (String) -> Unit,
     onReplaceDraftWord: (Int, String) -> Unit,
     onUndoAutoFixedWord: (Int) -> Unit,
     onCancelTimer: (String) -> Unit,
@@ -405,6 +422,8 @@ fun ChatScreen(
                 state = state,
                 withMic = withMic,
                 onUpdateDraft = onUpdateDraft,
+                onAddAttachments = onAddAttachments,
+                onRemoveAttachment = onRemoveAttachment,
                 onReplaceDraftWord = onReplaceDraftWord,
                 onUndoAutoFixedWord = onUndoAutoFixedWord,
                 onSendDraft = onSendDraft,
@@ -658,11 +677,21 @@ private fun MessageBubble(
                 .padding(horizontal = 14.dp, vertical = 11.dp),
         ) {
             if (isUser) {
-                Text(
-                    text = turn.text,
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (turn.attachments.isNotEmpty()) {
+                        BubbleAttachmentsSection(
+                            attachments = turn.attachments,
+                            lang = lang,
+                        )
+                    }
+                    if (turn.text.isNotBlank()) {
+                        Text(
+                            text = turn.text,
+                            style = MaterialTheme.typography.bodyLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                        )
+                    }
+                }
             } else {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                     if (!turn.thinking.isNullOrBlank() || turn.steps.isNotEmpty()) {
@@ -738,6 +767,8 @@ private fun ComposerDock(
     state: OrbiUiState,
     withMic: (() -> Unit) -> Boolean,
     onUpdateDraft: (String) -> Unit,
+    onAddAttachments: (List<Uri>) -> Unit,
+    onRemoveAttachment: (String) -> Unit,
     onReplaceDraftWord: (Int, String) -> Unit,
     onUndoAutoFixedWord: (Int) -> Unit,
     onSendDraft: () -> Unit,
@@ -748,9 +779,36 @@ private fun ComposerDock(
     modifier: Modifier = Modifier,
 ) {
     val lang = state.lang
+    val ctx = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val listening = state.orb == OrbState.LISTENING
     val busy = state.orb == OrbState.THINKING || state.orb == OrbState.SPEAKING
+
+    var showAttachMenu by remember { mutableStateOf(false) }
+    var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
+
+    val photoPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickMultipleVisualMedia(AttachmentProcessor.MAX_ATTACHMENTS),
+        onResult = { uris ->
+            if (uris.isNotEmpty()) onAddAttachments(uris)
+        },
+    )
+    val filePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments(),
+        onResult = { uris ->
+            if (uris.isNotEmpty()) onAddAttachments(uris)
+        },
+    )
+    val cameraLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.TakePicture(),
+        onResult = { saved ->
+            val captured = pendingCameraUri
+            pendingCameraUri = null
+            if (saved && captured != null) {
+                onAddAttachments(listOf(captured))
+            }
+        },
+    )
 
     val currentListening by rememberUpdatedState(listening)
     val currentWithMic by rememberUpdatedState(withMic)
@@ -763,6 +821,14 @@ private fun ComposerDock(
             .padding(horizontal = 12.dp, vertical = 10.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp),
     ) {
+        AnimatedVisibility(visible = state.pendingAttachments.isNotEmpty()) {
+            PendingAttachmentsStrip(
+                attachments = state.pendingAttachments,
+                lang = lang,
+                onRemove = onRemoveAttachment,
+            )
+        }
+
         AnimatedVisibility(visible = state.draftFromSpeech && state.draft.isNotBlank() && !listening) {
             TapWordReviewBox(
                 tokens = state.draftTokens,
@@ -802,20 +868,108 @@ private fun ComposerDock(
                     .weight(1f)
                     .testTag("chat_draft_input"),
                 maxLines = 5,
+                leadingIcon = {
+                    Box {
+                        IconButton(
+                            onClick = { showAttachMenu = true },
+                            modifier = Modifier
+                                .size(48.dp)
+                                .testTag("attach_button"),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.AttachFile,
+                                contentDescription = lang.t("Attach photo or file", "Liitä kuva tai tiedosto"),
+                                tint = if (state.pendingAttachments.isNotEmpty()) {
+                                    MaterialTheme.colorScheme.primary
+                                } else {
+                                    MaterialTheme.colorScheme.onSurfaceVariant
+                                },
+                                modifier = Modifier.size(20.dp),
+                            )
+                        }
+                        DropdownMenu(
+                            expanded = showAttachMenu,
+                            onDismissRequest = { showAttachMenu = false },
+                            containerColor = MaterialTheme.colorScheme.surface,
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(lang.t("Photo from gallery", "Kuva galleriasta")) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.PhotoLibrary,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                },
+                                onClick = {
+                                    showAttachMenu = false
+                                    runCatching {
+                                        photoPicker.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.testTag("attach_photo_option"),
+                            )
+                            DropdownMenuItem(
+                                text = { Text(lang.t("Take photo", "Ota kuva")) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.PhotoCamera,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                },
+                                onClick = {
+                                    showAttachMenu = false
+                                    runCatching {
+                                        val (uri, _) = AttachmentProcessor.createCameraCaptureUri(ctx)
+                                        pendingCameraUri = uri
+                                        cameraLauncher.launch(uri)
+                                    }
+                                },
+                                modifier = Modifier.testTag("attach_camera_option"),
+                            )
+                            DropdownMenuItem(
+                                text = { Text(lang.t("Attach file", "Liitä tiedosto")) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Description,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                },
+                                onClick = {
+                                    showAttachMenu = false
+                                    runCatching { filePicker.launch(arrayOf("*/*")) }
+                                },
+                                modifier = Modifier.testTag("attach_file_option"),
+                            )
+                        }
+                    }
+                },
                 placeholder = {
                     Text(
                         text = if (busy) {
                             lang.t("Queue next message…", "Lisää seuraava jonoon…")
+                        } else if (state.pendingAttachments.isNotEmpty()) {
+                            lang.t("Ask about attachment…", "Kysy liitteestä…")
                         } else {
                             lang.t("Message Orbi…", "Viesti Orbille…")
                         },
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
                 },
                 keyboardOptions = KeyboardOptions(imeAction = ImeAction.Send),
                 keyboardActions = KeyboardActions(
-                    onSend = { if (state.draft.isNotBlank()) onSendDraft() }
+                    onSend = {
+                        if (state.draft.isNotBlank() || state.pendingAttachments.isNotEmpty()) {
+                            onSendDraft()
+                        }
+                    }
                 ),
                 shape = RoundedCornerShape(24.dp),
                 colors = OutlinedTextFieldDefaults.colors(
@@ -880,9 +1034,9 @@ private fun ComposerDock(
                 )
             }
 
-            // When text is typed while busy, Send enqueues into the Prompt Queue!
+            // When text or attachment is ready while busy, Send enqueues into the Prompt Queue!
             // When input is empty and busy/listening, Stop cancels the current operation.
-            val canQueueOrSend = state.draft.isNotBlank() && !listening
+            val canQueueOrSend = (state.draft.isNotBlank() || state.pendingAttachments.isNotEmpty()) && !listening
             val showStop = !canQueueOrSend && (busy || listening)
 
             IconButton(

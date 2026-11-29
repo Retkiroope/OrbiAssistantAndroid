@@ -43,15 +43,66 @@ class GeminiBrain(
         val isGemma = model.lowercase().startsWith("gemma-")
         val contents = JSONArray()
         for (t in ask.history) {
-            if (t.role == "note" || t.text.isBlank()) continue
-            contents.put(textContent(if (t.role == "assistant") "model" else "user", t.text))
+            if (t.role == "note") continue
+            val histText = buildString {
+                if (t.attachments.isNotEmpty()) {
+                    append("[Attached: ")
+                    append(t.attachments.joinToString(", ") { it.name })
+                    append("]")
+                    if (t.text.isNotBlank()) append('\n')
+                }
+                append(t.text)
+            }.trim()
+            if (histText.isBlank()) continue
+            contents.put(textContent(if (t.role == "assistant") "model" else "user", histText))
+        }
+        val promptBody = ask.text.ifBlank {
+            ask.lang.t(
+                "Please inspect and help with the attached item(s).",
+                "Tutki liitteet ja auta niiden kanssa.",
+            )
         }
         val finalUserText = if (isGemma) {
-            "Instructions:\n$system\n\nUser message:\n${SystemPrompt.tag(ask.text, ask.spoken)}"
+            "Instructions:\n$system\n\nUser message:\n${SystemPrompt.tag(promptBody, ask.spoken)}"
         } else {
-            SystemPrompt.tag(ask.text, ask.spoken)
+            SystemPrompt.tag(promptBody, ask.spoken)
         }
-        contents.put(textContent("user", finalUserText))
+        if (ask.attachments.isEmpty()) {
+            contents.put(textContent("user", finalUserText))
+        } else {
+            val parts = JSONArray()
+            for (att in ask.attachments) {
+                when {
+                    !att.textContent.isNullOrEmpty() -> {
+                        parts.put(
+                            JSONObject().put(
+                                "text",
+                                "[Attached file: ${att.name}]\n```\n${att.textContent}\n```"
+                            )
+                        )
+                    }
+                    !att.base64Data.isNullOrEmpty() -> {
+                        parts.put(
+                            JSONObject().put(
+                                "inlineData",
+                                JSONObject().apply {
+                                    put("mimeType", att.mimeType)
+                                    put("data", att.base64Data)
+                                }
+                            )
+                        )
+                    }
+                    else -> {
+                        parts.put(JSONObject().put("text", "[Attached: ${att.name}]"))
+                    }
+                }
+            }
+            parts.put(JSONObject().put("text", finalUserText))
+            contents.put(JSONObject().apply {
+                put("role", "user")
+                put("parts", parts)
+            })
+        }
 
         var usedModel = model
         val collectedThoughts = mutableListOf<String>()

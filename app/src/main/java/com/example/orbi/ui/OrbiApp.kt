@@ -117,6 +117,8 @@ fun OrbiApp(
                             showNavIconsInHeader = !useRail,
                             withMic = withMic,
                             onUpdateDraft = vm::updateDraft,
+                            onAddAttachments = vm::addAttachments,
+                            onRemoveAttachment = vm::removePendingAttachment,
                             onReplaceDraftWord = vm::replaceDraftWord,
                             onUndoAutoFixedWord = vm::undoAutoFixedWord,
                             onCancelTimer = vm::cancelTimer,

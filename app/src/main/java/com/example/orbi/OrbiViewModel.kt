@@ -1,6 +1,7 @@
 package com.example.orbi
 
 import android.app.Application
+import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import com.example.orbi.core.Chat
 import com.example.orbi.core.Provider
@@ -32,6 +33,8 @@ class OrbiViewModel(app: Application) : AndroidViewModel(app) {
     fun removeCustomCommand(id: String) = engine.removeCustomCommand(id)
     fun clearLearnedBanner() = engine.clearLearnedBanner()
     fun updateDraft(text: String) = engine.updateDraft(text)
+    fun addAttachments(uris: List<Uri>) = engine.addAttachmentsFromUris(uris)
+    fun removePendingAttachment(id: String) = engine.removePendingAttachment(id)
     fun replaceDraftWord(index: Int, replacement: String) = engine.replaceDraftWord(index, replacement)
     fun undoAutoFixedWord(index: Int) = engine.undoAutoFixedWord(index)
     fun cancelDraft() = engine.cancelDraft()
