@@ -438,12 +438,14 @@ fun ChatScreen(
                     testTag = "desktop_pin_on_top_button",
                 )
 
-                DesktopHeaderChip(
-                    label = lang.t("Popup", "Popup"),
-                    active = false,
-                    onClick = onOpenCompactPopup,
-                    testTag = "desktop_open_popup_button",
-                )
+                if (state.desktop.isDev) {
+                    DesktopHeaderChip(
+                        label = lang.t("Popup", "Popup"),
+                        active = false,
+                        onClick = onOpenCompactPopup,
+                        testTag = "desktop_open_popup_button",
+                    )
+                }
 
                 // Settings Gear
                 val settingsActive = activeDesktopPanelTab == DesktopPanelTab.SETTINGS

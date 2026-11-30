@@ -1,5 +1,7 @@
 package com.example.orbi.desktop
 
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
 import com.example.orbi.core.FastCommands
 import com.example.orbi.core.Provider
 import com.example.orbi.data.Settings
@@ -23,6 +25,42 @@ import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
 
 class DesktopModuleTest {
+
+    @Test
+    fun popupWindowRendersWithoutCrashing() {
+        var caught: Throwable? = null
+        val done = CountDownLatch(1)
+        val t = Thread {
+            try {
+                androidx.compose.ui.window.application(exitProcessOnExit = false) {
+                    val controller = androidx.compose.runtime.remember {
+                        DesktopOrbiController(explicitOrbiDir = "C:\\nonexistent_orbi_test_dir")
+                    }
+                    val state by controller.uiState.collectAsState()
+                    androidx.compose.runtime.LaunchedEffect(Unit) {
+                        kotlinx.coroutines.delay(900L)
+                        controller.shutdown()
+                        exitApplication()
+                    }
+                    VoicePopupWindow(
+                        state = state,
+                        controller = controller,
+                        icon = null,
+                        startFocusable = true,
+                        onOpenAndSaveMain = {},
+                        onDismissPopup = { exitApplication() },
+                    )
+                }
+            } catch (th: Throwable) {
+                caught = th
+            } finally {
+                done.countDown()
+            }
+        }
+        t.start()
+        assertTrue("Popup application did not finish within 15s", done.await(15, TimeUnit.SECONDS))
+        caught?.let { throw AssertionError("VoicePopupWindow crashed: ${it::class.java.name}: ${it.message}", it) }
+    }
 
     @Test
     fun loadsDesktopFontsAndIconFromClasspath() {

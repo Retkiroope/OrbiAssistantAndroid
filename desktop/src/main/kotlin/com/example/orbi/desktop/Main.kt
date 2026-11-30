@@ -23,12 +23,29 @@ import com.example.ui.theme.OrbiTheme
 import org.jetbrains.skia.Image
 import java.awt.Color as AwtColor
 import java.awt.Dimension
+import java.io.File
+import java.io.PrintWriter
+import java.io.StringWriter
+import java.time.LocalDateTime
 import kotlin.system.exitProcess
 
 fun main(args: Array<String>) {
     val allowMulti = args.any { it.equals("--allow-multi", ignoreCase = true) }
     val startMinimizedArg = args.any { it.equals("--minimized", ignoreCase = true) }
     val explicitOrbiDir = parseOrbiDirArg(args)
+
+    Thread.setDefaultUncaughtExceptionHandler { thread, throwable ->
+        runCatching {
+            val baseDir = explicitOrbiDir?.let(::File)?.takeIf { it.isDirectory }
+                ?: File(System.getProperty("user.dir", "."))
+            val sw = StringWriter()
+            throwable.printStackTrace(PrintWriter(sw))
+            File(baseDir, "orbi_compose_crash.log").appendText(
+                "[${LocalDateTime.now()}] Uncaught exception on ${thread.name}:\n$sw\n",
+                Charsets.UTF_8,
+            )
+        }
+    }
 
     // 1. Set explicit Windows 11 AppUserModelID BEFORE initializing any AWT/Compose window
     Win32Interop.setAppUserModelId("Orbi.Assistant")

@@ -95,8 +95,6 @@ fun VoicePopupWindow(
     onOpenAndSaveMain: () -> Unit,
     onDismissPopup: () -> Unit,
 ) {
-    @Suppress("DEPRECATION")
-    val clipboard = LocalClipboardManager.current
     var focusable by remember(startFocusable) { mutableStateOf(startFocusable) }
     var copiedAnswer by remember { mutableStateOf(false) }
 
@@ -174,6 +172,8 @@ fun VoicePopupWindow(
         }
 
         OrbiTheme {
+            @Suppress("DEPRECATION")
+            val clipboard = LocalClipboardManager.current
             val ext = OrbiThemeTokens.extended
             val lang = state.lang
             val listening = state.orb == OrbState.LISTENING

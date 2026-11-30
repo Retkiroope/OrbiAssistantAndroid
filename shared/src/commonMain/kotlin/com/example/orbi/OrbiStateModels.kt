@@ -217,7 +217,7 @@ data class DesktopHostState(
 
 data class OrbiUiState(
     val settings: Settings = Settings(),
-    val appVersionLabel: String = "2.0.3",
+    val appVersionLabel: String = "2.0.4",
     val turns: List<Turn> = emptyList(),
     val draft: String = "",
     val draftFromSpeech: Boolean = false,
