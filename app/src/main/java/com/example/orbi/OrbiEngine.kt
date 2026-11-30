@@ -34,12 +34,12 @@ import com.example.orbi.core.VertexAuth
 import com.example.orbi.core.VertexConfig
 import com.example.orbi.core.VoiceText
 import com.example.orbi.core.WordToken
+import com.example.orbi.data.AndroidRemoteSessionStore
 import com.example.orbi.data.Prefs
 import com.example.orbi.data.SecureKeys
 import com.example.orbi.data.Settings
 import com.example.orbi.platform.AttachmentProcessor
 import com.example.orbi.platform.LocalLlmManager
-import com.example.orbi.platform.LocalLlmState
 import com.example.orbi.platform.OrbiAccessibilityService
 import com.example.orbi.platform.OrbiFloatingOverlay
 import com.example.orbi.platform.OrbiForegroundService
@@ -49,7 +49,6 @@ import com.example.orbi.platform.PhoneActions
 import com.example.orbi.platform.VoiceListener
 import com.example.orbi.platform.VoiceSpeaker
 import com.example.orbi.remote.PcRemoteManager
-import com.example.orbi.remote.PcRemoteUiState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -65,106 +64,6 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import java.io.File
 import java.util.UUID
-
-enum class OrbState { READY, LISTENING, THINKING, SPEAKING }
-
-data class ActiveTimer(
-    val id: String = UUID.randomUUID().toString(),
-    val label: String,
-    val totalSeconds: Int,
-    val remainingSeconds: Int,
-    val isDelayedAction: Boolean = false,
-)
-
-data class QueuedPrompt(
-    val id: String = UUID.randomUUID().toString(),
-    val text: String,
-    val spoken: Boolean = false,
-    val attachments: List<PromptAttachment> = emptyList(),
-)
-
-data class LiveStep(
-    val label: String,
-    val startedAtMs: Long = System.currentTimeMillis(),
-)
-
-data class OrbiUiState(
-    val settings: Settings = Settings(),
-    val turns: List<Turn> = emptyList(),
-    val draft: String = "",
-    val draftFromSpeech: Boolean = false,
-    val draftTokens: List<WordToken> = emptyList(),
-    val pendingAttachments: List<PromptAttachment> = emptyList(),
-    val confirmListening: Boolean = false,
-    val status: String = "",
-    val liveSteps: List<LiveStep> = emptyList(),
-    val streamingText: String = "",
-    val streamingThinking: String = "",
-    val isScreenControlling: Boolean = false,
-    val screenControlAction: String? = null,
-    val activeTimers: List<ActiveTimer> = emptyList(),
-    val queuedPrompts: List<QueuedPrompt> = emptyList(),
-    val orb: OrbState = OrbState.READY,
-    val rmsLevel: Float = 0f,
-    val savedChats: List<Chat> = emptyList(),
-    val notes: List<String> = emptyList(),
-    val learnedCorrections: Map<String, String> = emptyMap(),
-    val customCommands: List<CustomCommand> = emptyList(),
-    val rankedQuickCommands: List<QuickCommand> = emptyList(),
-    val lastLearnedBanner: String? = null,
-    val isAssistMode: Boolean = false,
-    val currentAssistAnswer: String? = null,
-    val lastAnswerWasOrbiTools: Boolean = false,
-    val lastOrbiToolsPrompt: String? = null,
-    val assistChatSaved: Boolean = false,
-    val assistChatTitle: String? = null,
-    val assistHasTurns: Boolean = false,
-    val sessionRequests: Int = 0,
-    val sessionTokens: Int = 0,
-    val hasGeminiKey1: Boolean = false,
-    val hasGeminiKey2: Boolean = false,
-    val hasOpenRouterKey: Boolean = false,
-    val hasClaudeKey: Boolean = false,
-    val hasVertexAccount: Boolean = false,
-    val geminiKey1Preview: String? = null,
-    val geminiKey2Preview: String? = null,
-    val openRouterKeyPreview: String? = null,
-    val claudeKeyPreview: String? = null,
-    val vertexProjectPreview: String? = null,
-    val keyTestBusy: Boolean = false,
-    val keyTestMessage: String? = null,
-    val keyTestOk: Boolean? = null,
-    val vertexTestBusy: Boolean = false,
-    val vertexTestMessage: String? = null,
-    val vertexTestOk: Boolean? = null,
-    val monthlyCredits: MonthlyCreditSnapshot = MonthlyCreditSnapshot(),
-    val discoveredGeminiModels: List<String> = emptyList(),
-    val discoveredOpenRouterFreeModels: List<String> = emptyList(),
-    val providerModelsBusy: Boolean = false,
-    val providerModelsMessage: String? = null,
-    val providerModelsOk: Boolean? = null,
-    val accessibilityEnabled: Boolean = false,
-    val overlayGranted: Boolean = false,
-    val localLlm: LocalLlmState = LocalLlmState(),
-    val pcRemote: PcRemoteUiState = PcRemoteUiState(),
-    val openChatNonce: Int = 0,
-) {
-    val lang: Lang get() = settings.lang
-    val isBusy: Boolean get() = orb == OrbState.THINKING
-    val hasAnyAiKey: Boolean
-        get() = hasGeminiKey1 || hasGeminiKey2 || hasOpenRouterKey || hasClaudeKey || hasVertexAccount
-    val isClaudeUsingVertex: Boolean
-        get() = (settings.claudeUseVertex && hasVertexAccount) || (!hasClaudeKey && hasVertexAccount)
-    val hasActiveProviderKey: Boolean
-        get() = when (settings.provider) {
-            Provider.ORBI_TOOLS -> settings.orbiToolsModel != Models.ORBI_TOOLS_SMART_ID ||
-                (settings.localAiEnabled && localLlm.hasAnyModel)
-            Provider.LOCAL -> settings.localAiEnabled && (localLlm.isDownloaded(settings.localModel) || localLlm.hasAnyModel)
-            Provider.GEMINI -> if (settings.freeOnly) hasGeminiKey1 else (hasGeminiKey2 || hasGeminiKey1)
-            Provider.OPENROUTER -> hasOpenRouterKey
-            Provider.CLAUDE -> if (settings.claudeUseVertex) hasVertexAccount else (hasClaudeKey || hasVertexAccount)
-        }
-}
 
 /**
  * Application-scoped Orbi engine shared safely by MainActivity, AssistActivity,
@@ -183,7 +82,7 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
     private val commandUsageStore = CommandUsageStore(File(app.filesDir, "command_usage.json"))
     private val creditMonitor = CreditMonitor(File(app.filesDir, "credit_usage.json"))
     private val localLlm = LocalLlmManager(app)
-    private val pcRemoteManager = PcRemoteManager(scope, prefs, keys)
+    private val pcRemoteManager = PcRemoteManager(scope, AndroidRemoteSessionStore(prefs, keys))
     private val actions = PhoneActions(app, noteStore).apply {
         onScreenControlStarted = { toolName, opensExternalApp ->
             scope.launch {
