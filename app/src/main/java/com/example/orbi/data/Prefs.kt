@@ -119,6 +119,20 @@ class Prefs(context: Context) {
             if (v == null) sp.edit().remove("assist_chat_id").apply()
             else sp.edit().putString("assist_chat_id", v).apply()
         }
+
+    var pcRemoteBaseUrl: String?
+        get() = sp.getString("pc_remote_base_url", null)
+        set(v) {
+            if (v.isNullOrBlank()) sp.edit().remove("pc_remote_base_url").apply()
+            else sp.edit().putString("pc_remote_base_url", v.trim()).apply()
+        }
+
+    var pcRemoteHost: String?
+        get() = sp.getString("pc_remote_host", null)
+        set(v) {
+            if (v.isNullOrBlank()) sp.edit().remove("pc_remote_host").apply()
+            else sp.edit().putString("pc_remote_host", v.trim()).apply()
+        }
 }
 
 /**
@@ -199,6 +213,31 @@ class SecureKeys(context: Context) {
         return VertexAuth.previewSummary(raw)
     }
 
+    fun getPcRemoteToken(): String {
+        val stored = sp.getString(PC_REMOTE_TOKEN_SLOT, null) ?: return ""
+        return runCatching {
+            val raw = Base64.decode(stored, Base64.NO_WRAP)
+            if (raw.size <= IV_LEN) return ""
+            val cipher = Cipher.getInstance(TRANSFORM)
+            cipher.init(Cipher.DECRYPT_MODE, secretKey(), GCMParameterSpec(128, raw, 0, IV_LEN))
+            String(cipher.doFinal(raw, IV_LEN, raw.size - IV_LEN), Charsets.UTF_8).trim()
+        }.getOrDefault("")
+    }
+
+    fun setPcRemoteToken(token: String) {
+        val clean = token.trim()
+        if (clean.isEmpty()) {
+            sp.edit().remove(PC_REMOTE_TOKEN_SLOT).apply()
+            return
+        }
+        val cipher = Cipher.getInstance(TRANSFORM)
+        cipher.init(Cipher.ENCRYPT_MODE, secretKey())
+        val payload = cipher.iv + cipher.doFinal(clean.toByteArray(Charsets.UTF_8))
+        sp.edit().putString(PC_REMOTE_TOKEN_SLOT, Base64.encodeToString(payload, Base64.NO_WRAP)).apply()
+    }
+
+    fun hasPcRemoteToken(): Boolean = sp.contains(PC_REMOTE_TOKEN_SLOT)
+
     private fun keySlot(provider: Provider, index: Int): String =
         if (index > 1) "${provider.id}_$index" else provider.id
 
@@ -220,5 +259,6 @@ class SecureKeys(context: Context) {
         const val TRANSFORM = "AES/GCM/NoPadding"
         const val IV_LEN = 12
         const val VERTEX_SA_SLOT = "vertex_service_account_json"
+        const val PC_REMOTE_TOKEN_SLOT = "pc_remote_bearer_token"
     }
 }

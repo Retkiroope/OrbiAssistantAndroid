@@ -52,10 +52,12 @@ import androidx.compose.material.icons.filled.AttachFile
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.Bolt
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Computer
 import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.outlined.BarChart
+import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Description
 import androidx.compose.material.icons.outlined.History
@@ -134,15 +136,44 @@ fun ChatScreen(
     onOpenChats: () -> Unit,
     onOpenUsage: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenPcRemote: () -> Unit,
+    onPcReconnect: () -> Unit,
+    onPcDisconnect: () -> Unit,
+    onPcRespondConfirm: (String, Boolean) -> Unit,
+    onPcQuickSend: (String) -> Unit,
 ) {
-    val lang = state.lang
+    val pc = state.pcRemote
+    val isPcMode = pc.isActive
+    val lang = if (isPcMode) pc.lang else state.lang
     val ext = OrbiThemeTokens.extended
     val listState = rememberLazyListState()
 
-    val showStreamingBubble = state.orb == OrbState.THINKING && state.streamingText.isNotBlank()
+    val displayTurns = if (isPcMode) pc.messages else state.turns
+    val displayOrb = when {
+        state.orb == OrbState.LISTENING -> OrbState.LISTENING
+        isPcMode -> pc.effectiveOrb
+        else -> state.orb
+    }
+    val displayVoiceOn = if (isPcMode) !pc.muted else state.settings.voiceOn
+    val displayTimers = remember(isPcMode, pc.timers, state.activeTimers) {
+        if (isPcMode) pc.timers.map { it.toActiveTimer() } else state.activeTimers
+    }
+    val displaySteps = remember(isPcMode, pc.steps, state.liveSteps) {
+        if (isPcMode) pc.steps.map { it.toLiveStep() } else state.liveSteps
+    }
+    val displayStatus = when {
+        state.orb == OrbState.LISTENING -> state.status
+        isPcMode -> pc.effectiveLiveStatus
+        else -> state.status
+    }
+    val displayQueue = remember(isPcMode, pc.queue, state.queuedPrompts) {
+        if (isPcMode) pc.queue.map { it.toQueuedPrompt() } else state.queuedPrompts
+    }
 
-    LaunchedEffect(state.turns.size, showStreamingBubble) {
-        val totalItems = state.turns.size + if (showStreamingBubble) 1 else 0
+    val showStreamingBubble = !isPcMode && state.orb == OrbState.THINKING && state.streamingText.isNotBlank()
+
+    LaunchedEffect(displayTurns.size, showStreamingBubble) {
+        val totalItems = displayTurns.size + if (showStreamingBubble) 1 else 0
         if (totalItems > 0) {
             listState.animateScrollToItem(totalItems - 1)
         }
@@ -162,7 +193,7 @@ fun ChatScreen(
             verticalAlignment = Alignment.CenterVertically,
         ) {
             OrbiCoreCanvas(
-                state = state.orb,
+                state = displayOrb,
                 size = 30.dp,
                 rmsLevel = state.rmsLevel,
             )
@@ -174,6 +205,41 @@ fun ChatScreen(
             )
 
             Spacer(Modifier.weight(1f))
+
+            // PC Remote connect / active toggle pill
+            Row(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(
+                        if (isPcMode) MaterialTheme.colorScheme.primaryContainer
+                        else MaterialTheme.colorScheme.surfaceVariant
+                    )
+                    .border(
+                        width = 1.dp,
+                        color = if (isPcMode) MaterialTheme.colorScheme.primary.copy(alpha = 0.65f)
+                        else Color.Transparent,
+                        shape = RoundedCornerShape(10.dp),
+                    )
+                    .clickable(onClick = onOpenPcRemote)
+                    .padding(horizontal = 9.dp, vertical = 7.dp)
+                    .testTag("pc_remote_button"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+            ) {
+                Icon(
+                    imageVector = if (isPcMode) Icons.Filled.Computer else Icons.Outlined.Computer,
+                    contentDescription = lang.t("Connect to PC", "Yhdistä PC:hen"),
+                    tint = if (isPcMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+                Text(
+                    text = "PC",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = if (isPcMode) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            Spacer(Modifier.width(6.dp))
 
             // Compact Language Pill (FI / EN)
             Box(
@@ -199,13 +265,13 @@ fun ChatScreen(
                     .testTag("voice_toggle_button"),
             ) {
                 Icon(
-                    imageVector = if (state.settings.voiceOn) {
+                    imageVector = if (displayVoiceOn) {
                         Icons.AutoMirrored.Filled.VolumeUp
                     } else {
                         Icons.AutoMirrored.Filled.VolumeOff
                     },
                     contentDescription = lang.t("Toggle voice output", "Ääni päälle/pois"),
-                    tint = if (state.settings.voiceOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    tint = if (displayVoiceOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(20.dp),
                 )
             }
@@ -248,8 +314,8 @@ fun ChatScreen(
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            val modelLabel = Models.badgeLabel(state.settings.model)
-            val modelAccent = providerAccent(state.settings.provider)
+            val modelLabel = if (isPcMode) pc.effectiveModelBadge else Models.badgeLabel(state.settings.model)
+            val modelAccent = if (isPcMode) MaterialTheme.colorScheme.primary else providerAccent(state.settings.provider)
             Row(
                 modifier = Modifier
                     .weight(1f, fill = false)
@@ -313,9 +379,26 @@ fun ChatScreen(
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
+        // Connected Windows PC Remote Banner
+        if (isPcMode) {
+            PcRemoteStatusBanner(
+                pc = pc,
+                lang = lang,
+                onReconnect = onPcReconnect,
+                onOpenConnectSheet = onOpenPcRemote,
+                onDisconnect = onPcDisconnect,
+            )
+            if (pc.quick.isNotEmpty() && displayTurns.isNotEmpty()) {
+                PcRemoteQuickBar(
+                    items = pc.quick,
+                    onRunQuick = onPcQuickSend,
+                )
+            }
+        }
+
         // Compact floating countdown timers & delayed-action chips
         FloatingTimersRow(
-            timers = state.activeTimers,
+            timers = displayTimers,
             onCancelTimer = onCancelTimer,
         )
 
@@ -368,15 +451,28 @@ fun ChatScreen(
                 .fillMaxWidth(),
             contentAlignment = Alignment.TopCenter,
         ) {
-            if (state.turns.isEmpty()) {
-                EmptyHeroState(
-                    state = state,
-                    onQuickCommand = onQuickCommand,
-                    onOpenSettings = onOpenSettings,
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .widthIn(max = 680.dp),
-                )
+            if (displayTurns.isEmpty()) {
+                if (isPcMode) {
+                    PcRemoteEmptyHero(
+                        pc = pc,
+                        orb = displayOrb,
+                        rmsLevel = state.rmsLevel,
+                        lang = lang,
+                        onQuickSend = onPcQuickSend,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .widthIn(max = 680.dp),
+                    )
+                } else {
+                    EmptyHeroState(
+                        state = state,
+                        onQuickCommand = onQuickCommand,
+                        onOpenSettings = onOpenSettings,
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .widthIn(max = 680.dp),
+                    )
+                }
             } else {
                 LazyColumn(
                     modifier = Modifier
@@ -386,12 +482,12 @@ fun ChatScreen(
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
                 ) {
-                    itemsIndexed(state.turns, key = { _, t -> t.id }) { idx, turn ->
-                        val precedingPrompt = if (turn.role == "assistant" &&
+                    itemsIndexed(displayTurns, key = { _, t -> t.id }) { idx, turn ->
+                        val precedingPrompt = if (!isPcMode && turn.role == "assistant" &&
                             (turn.model.orEmpty().contains("OrbiTools", ignoreCase = true) ||
                                 turn.model.orEmpty().contains("Local", ignoreCase = true))
                         ) {
-                            state.turns.take(idx).lastOrNull { it.role == "user" }?.text?.takeIf { it.isNotBlank() }
+                            displayTurns.take(idx).lastOrNull { it.role == "user" }?.text?.takeIf { it.isNotBlank() }
                         } else null
                         MessageBubble(
                             turn = turn,
@@ -415,12 +511,29 @@ fun ChatScreen(
             }
         }
 
+        // Allow / Deny Confirmation Banner from Windows PC
+        if (isPcMode) {
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                PcRemoteConfirmBanner(
+                    confirm = pc.confirm,
+                    lang = lang,
+                    onRespond = onPcRespondConfirm,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .widthIn(max = 740.dp),
+                )
+            }
+        }
+
         // Expandable Live Steps / Busy-Wait Status Pill
         LiveStepsPill(
-            orb = state.orb,
-            status = state.status,
-            steps = state.liveSteps,
-            streamingThinking = state.streamingThinking,
+            orb = displayOrb,
+            status = displayStatus,
+            steps = displaySteps,
+            streamingThinking = if (isPcMode) "" else state.streamingThinking,
         )
 
         // Queued follow-up prompts bar
@@ -429,7 +542,7 @@ fun ChatScreen(
             contentAlignment = Alignment.Center,
         ) {
             QueuedPromptsBar(
-                queued = state.queuedPrompts,
+                queued = displayQueue,
                 lang = lang,
                 onRemove = onRemoveQueuedPrompt,
                 modifier = Modifier
@@ -445,6 +558,9 @@ fun ChatScreen(
         ) {
             ComposerDock(
                 state = state,
+                isPcMode = isPcMode,
+                effectiveBusy = if (isPcMode) pc.busy else (state.orb == OrbState.THINKING || state.orb == OrbState.SPEAKING),
+                effectiveLang = lang,
                 withMic = withMic,
                 onUpdateDraft = onUpdateDraft,
                 onAddAttachments = onAddAttachments,
@@ -461,6 +577,101 @@ fun ChatScreen(
                     .widthIn(max = 740.dp),
             )
         }
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun PcRemoteEmptyHero(
+    pc: com.example.orbi.remote.PcRemoteUiState,
+    orb: OrbState,
+    rmsLevel: Float,
+    lang: Lang,
+    onQuickSend: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    Column(
+        modifier = modifier
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 24.dp, vertical = 20.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.Center,
+    ) {
+        Spacer(Modifier.height(16.dp))
+        Box(
+            modifier = Modifier
+                .size(144.dp)
+                .background(
+                    Brush.radialGradient(
+                        listOf(
+                            MaterialTheme.colorScheme.primary.copy(alpha = 0.16f),
+                            Color.Transparent,
+                        )
+                    ),
+                    CircleShape,
+                ),
+            contentAlignment = Alignment.Center,
+        ) {
+            OrbiCoreCanvas(
+                state = orb,
+                size = 100.dp,
+                rmsLevel = rmsLevel,
+            )
+        }
+        Spacer(Modifier.height(14.dp))
+        Text(
+            text = pc.host.ifBlank { lang.t("Connected to PC", "Yhdistetty PC:hen") },
+            style = MaterialTheme.typography.headlineSmall,
+            color = MaterialTheme.colorScheme.onBackground,
+            textAlign = TextAlign.Center,
+        )
+        Spacer(Modifier.height(6.dp))
+        Text(
+            text = lang.t(
+                "Type a prompt or use your phone mic to control Orbi on your Windows PC.",
+                "Kirjoita viesti tai käytä puhelimen mikrofonia ohjataksesi Windowsin Orbia.",
+            ),
+            style = MaterialTheme.typography.bodyMedium,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            textAlign = TextAlign.Center,
+            modifier = Modifier.widthIn(max = 360.dp),
+        )
+        if (pc.quick.isNotEmpty()) {
+            Spacer(Modifier.height(22.dp))
+            Text(
+                text = lang.t("PC QUICK ACTIONS", "PC-PIKAKOMENNOT"),
+                style = MaterialTheme.typography.labelSmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+            Spacer(Modifier.height(10.dp))
+            FlowRow(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
+                verticalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                pc.quick.forEachIndexed { idx, item ->
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surface)
+                            .border(1.dp, MaterialTheme.colorScheme.outline, RoundedCornerShape(14.dp))
+                            .clickable { onQuickSend(item.prompt) }
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                            .testTag("pc_hero_quick_chip_$idx"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = item.label,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                }
+            }
+        }
+        Spacer(Modifier.height(16.dp))
     }
 }
 
@@ -908,6 +1119,9 @@ private fun StreamingAssistantBubble(
 @Composable
 private fun ComposerDock(
     state: OrbiUiState,
+    isPcMode: Boolean,
+    effectiveBusy: Boolean,
+    effectiveLang: Lang,
     withMic: (() -> Unit) -> Boolean,
     onUpdateDraft: (String) -> Unit,
     onAddAttachments: (List<Uri>) -> Unit,
@@ -921,11 +1135,11 @@ private fun ComposerDock(
     onTalkEnd: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    val lang = state.lang
+    val lang = effectiveLang
     val ctx = LocalContext.current
     val haptic = LocalHapticFeedback.current
     val listening = state.orb == OrbState.LISTENING
-    val busy = state.orb == OrbState.THINKING || state.orb == OrbState.SPEAKING
+    val busy = effectiveBusy
 
     var showAttachMenu by remember { mutableStateOf(false) }
     var pendingCameraUri by remember { mutableStateOf<Uri?>(null) }
@@ -1045,6 +1259,8 @@ private fun ComposerDock(
                                 Text(
                                     text = if (busy) {
                                         lang.t("Queue next message…", "Lisää seuraava jonoon…")
+                                    } else if (isPcMode) {
+                                        lang.t("Message Windows Orbi…", "Viesti Windowsin Orbille…")
                                     } else if (state.pendingAttachments.isNotEmpty()) {
                                         lang.t("Ask about attachment…", "Kysy liitteestä…")
                                     } else {
@@ -1092,96 +1308,98 @@ private fun ComposerDock(
                     }
                 }
 
-                Box {
-                    IconButton(
-                        onClick = { showAttachMenu = true },
-                        modifier = Modifier
-                            .size(48.dp)
-                            .testTag("attach_button"),
-                    ) {
-                        Box(
+                if (!isPcMode) {
+                    Box {
+                        IconButton(
+                            onClick = { showAttachMenu = true },
                             modifier = Modifier
-                                .size(36.dp)
-                                .clip(CircleShape)
-                                .background(
-                                    if (state.pendingAttachments.isNotEmpty()) {
-                                        MaterialTheme.colorScheme.primaryContainer
-                                    } else {
-                                        Color.Transparent
-                                    }
-                                ),
-                            contentAlignment = Alignment.Center,
+                                .size(48.dp)
+                                .testTag("attach_button"),
                         ) {
-                            Icon(
-                                imageVector = Icons.Filled.AttachFile,
-                                contentDescription = lang.t("Attach photo or file", "Liitä kuva tai tiedosto"),
-                                tint = if (state.pendingAttachments.isNotEmpty()) {
-                                    MaterialTheme.colorScheme.primary
-                                } else {
-                                    MaterialTheme.colorScheme.onSurfaceVariant
+                            Box(
+                                modifier = Modifier
+                                    .size(36.dp)
+                                    .clip(CircleShape)
+                                    .background(
+                                        if (state.pendingAttachments.isNotEmpty()) {
+                                            MaterialTheme.colorScheme.primaryContainer
+                                        } else {
+                                            Color.Transparent
+                                        }
+                                    ),
+                                contentAlignment = Alignment.Center,
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.AttachFile,
+                                    contentDescription = lang.t("Attach photo or file", "Liitä kuva tai tiedosto"),
+                                    tint = if (state.pendingAttachments.isNotEmpty()) {
+                                        MaterialTheme.colorScheme.primary
+                                    } else {
+                                        MaterialTheme.colorScheme.onSurfaceVariant
+                                    },
+                                    modifier = Modifier.size(20.dp),
+                                )
+                            }
+                        }
+                        DropdownMenu(
+                            expanded = showAttachMenu,
+                            onDismissRequest = { showAttachMenu = false },
+                            containerColor = MaterialTheme.colorScheme.surface,
+                        ) {
+                            DropdownMenuItem(
+                                text = { Text(lang.t("Photo from gallery", "Kuva galleriasta")) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.PhotoLibrary,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
                                 },
-                                modifier = Modifier.size(20.dp),
+                                onClick = {
+                                    showAttachMenu = false
+                                    runCatching {
+                                        photoPicker.launch(
+                                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+                                        )
+                                    }
+                                },
+                                modifier = Modifier.testTag("attach_photo_option"),
+                            )
+                            DropdownMenuItem(
+                                text = { Text(lang.t("Take photo", "Ota kuva")) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.PhotoCamera,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                },
+                                onClick = {
+                                    showAttachMenu = false
+                                    runCatching {
+                                        val (uri, _) = AttachmentProcessor.createCameraCaptureUri(ctx)
+                                        pendingCameraUri = uri
+                                        cameraLauncher.launch(uri)
+                                    }
+                                },
+                                modifier = Modifier.testTag("attach_camera_option"),
+                            )
+                            DropdownMenuItem(
+                                text = { Text(lang.t("Attach file", "Liitä tiedosto")) },
+                                leadingIcon = {
+                                    Icon(
+                                        imageVector = Icons.Outlined.Description,
+                                        contentDescription = null,
+                                        tint = MaterialTheme.colorScheme.primary,
+                                    )
+                                },
+                                onClick = {
+                                    showAttachMenu = false
+                                    runCatching { filePicker.launch(arrayOf("*/*")) }
+                                },
+                                modifier = Modifier.testTag("attach_file_option"),
                             )
                         }
-                    }
-                    DropdownMenu(
-                        expanded = showAttachMenu,
-                        onDismissRequest = { showAttachMenu = false },
-                        containerColor = MaterialTheme.colorScheme.surface,
-                    ) {
-                        DropdownMenuItem(
-                            text = { Text(lang.t("Photo from gallery", "Kuva galleriasta")) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Outlined.PhotoLibrary,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                )
-                            },
-                            onClick = {
-                                showAttachMenu = false
-                                runCatching {
-                                    photoPicker.launch(
-                                        PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
-                                    )
-                                }
-                            },
-                            modifier = Modifier.testTag("attach_photo_option"),
-                        )
-                        DropdownMenuItem(
-                            text = { Text(lang.t("Take photo", "Ota kuva")) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Outlined.PhotoCamera,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                )
-                            },
-                            onClick = {
-                                showAttachMenu = false
-                                runCatching {
-                                    val (uri, _) = AttachmentProcessor.createCameraCaptureUri(ctx)
-                                    pendingCameraUri = uri
-                                    cameraLauncher.launch(uri)
-                                }
-                            },
-                            modifier = Modifier.testTag("attach_camera_option"),
-                        )
-                        DropdownMenuItem(
-                            text = { Text(lang.t("Attach file", "Liitä tiedosto")) },
-                            leadingIcon = {
-                                Icon(
-                                    imageVector = Icons.Outlined.Description,
-                                    contentDescription = null,
-                                    tint = MaterialTheme.colorScheme.primary,
-                                )
-                            },
-                            onClick = {
-                                showAttachMenu = false
-                                runCatching { filePicker.launch(arrayOf("*/*")) }
-                            },
-                            modifier = Modifier.testTag("attach_file_option"),
-                        )
                     }
                 }
 

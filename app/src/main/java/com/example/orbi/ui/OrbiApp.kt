@@ -48,9 +48,14 @@ fun OrbiApp(
     withMic: (() -> Unit) -> Boolean,
 ) {
     val state by vm.uiState.collectAsStateWithLifecycle()
-    val lang = state.lang
+    val pc = state.pcRemote
+    val isPcMode = pc.isActive
+    val lang = if (isPcMode) pc.lang else state.lang
     var destination by remember { mutableStateOf(OrbiDestination.CHAT) }
     var showModelSheet by remember { mutableStateOf(false) }
+    var showPcConnectSheet by remember { mutableStateOf(false) }
+    var showPcModelSheet by remember { mutableStateOf(false) }
+    var showPcChatsSheet by remember { mutableStateOf(false) }
 
     LaunchedEffect(state.openChatNonce) {
         if (state.openChatNonce > 0) {
@@ -87,7 +92,13 @@ fun OrbiApp(
                         NavigationRailItem(
                             selected = selected,
                             onClick = {
-                                if (dest == OrbiDestination.CHATS) vm.refreshChats()
+                                if (dest == OrbiDestination.CHATS) {
+                                    if (isPcMode) {
+                                        showPcChatsSheet = true
+                                        return@NavigationRailItem
+                                    }
+                                    vm.refreshChats()
+                                }
                                 if (dest == OrbiDestination.SETTINGS) vm.refreshPlatformStatus()
                                 destination = dest
                             },
@@ -128,29 +139,57 @@ fun OrbiApp(
                             onRemoveAttachment = vm::removePendingAttachment,
                             onReplaceDraftWord = vm::replaceDraftWord,
                             onUndoAutoFixedWord = vm::undoAutoFixedWord,
-                            onCancelTimer = vm::cancelTimer,
-                            onRemoveQueuedPrompt = vm::removeQueuedPrompt,
+                            onCancelTimer = { timerId ->
+                                if (isPcMode) {
+                                    val label = pc.timers.firstOrNull { it.id == timerId }?.label ?: timerId
+                                    vm.pcCancelTimer(label)
+                                } else {
+                                    vm.cancelTimer(timerId)
+                                }
+                            },
+                            onRemoveQueuedPrompt = { queueId ->
+                                if (isPcMode) {
+                                    val idx = queueId.removePrefix("pc_q_").toIntOrNull()
+                                    if (idx != null) vm.pcRemoveQueueItem(idx)
+                                } else {
+                                    vm.removeQueuedPrompt(queueId)
+                                }
+                            },
                             onSendDraft = vm::sendDraft,
                             onQuickCommand = { vm.send(it, spoken = false) },
                             onAskAiInstead = vm::askAiInstead,
-                            onNewChat = vm::newChat,
+                            onNewChat = { if (isPcMode) vm.pcNewChat() else vm.newChat() },
                             onStop = vm::stop,
                             onTalkStart = vm::talkStart,
                             onTalkEnd = vm::talkEnd,
-                            onSpeakTurn = vm::speakTurn,
-                            onToggleLang = vm::toggleLang,
-                            onToggleVoice = vm::toggleVoice,
+                            onSpeakTurn = { text -> if (isPcMode) vm.pcSpeak(text) else vm.speakTurn(text) },
+                            onToggleLang = { if (isPcMode) vm.pcToggleLanguage() else vm.toggleLang() },
+                            onToggleVoice = { if (isPcMode) vm.pcToggleMute() else vm.toggleVoice() },
                             onDismissLearned = vm::clearLearnedBanner,
-                            onOpenModelPicker = { showModelSheet = true },
+                            onOpenModelPicker = {
+                                if (isPcMode) showPcModelSheet = true else showModelSheet = true
+                            },
                             onOpenChats = {
-                                vm.refreshChats()
-                                destination = OrbiDestination.CHATS
+                                if (isPcMode) {
+                                    showPcChatsSheet = true
+                                } else {
+                                    vm.refreshChats()
+                                    destination = OrbiDestination.CHATS
+                                }
                             },
                             onOpenUsage = { destination = OrbiDestination.USAGE },
                             onOpenSettings = {
                                 vm.refreshPlatformStatus()
                                 destination = OrbiDestination.SETTINGS
                             },
+                            onOpenPcRemote = {
+                                vm.pcClearFeedback()
+                                showPcConnectSheet = true
+                            },
+                            onPcReconnect = { vm.pcReconnectSaved() },
+                            onPcDisconnect = vm::pcDisconnect,
+                            onPcRespondConfirm = vm::pcRespondConfirm,
+                            onPcQuickSend = vm::pcSendMessage,
                         )
 
                         OrbiDestination.CHATS -> ChatsScreen(
@@ -221,6 +260,51 @@ fun OrbiApp(
                 destination = OrbiDestination.SETTINGS
             },
             onDismiss = { showModelSheet = false },
+        )
+    }
+
+    if (showPcConnectSheet) {
+        PcRemoteConnectSheet(
+            pc = pc,
+            lang = lang,
+            onPing = vm::pcPing,
+            onPairAndConnect = { url, pin ->
+                vm.pcPairAndConnect(url, pin) {
+                    showPcConnectSheet = false
+                    destination = OrbiDestination.CHAT
+                }
+            },
+            onReconnectSaved = {
+                vm.pcReconnectSaved {
+                    showPcConnectSheet = false
+                    destination = OrbiDestination.CHAT
+                }
+            },
+            onDisconnect = vm::pcDisconnect,
+            onClearFeedback = vm::pcClearFeedback,
+            onDismiss = { showPcConnectSheet = false },
+        )
+    }
+
+    if (showPcModelSheet && isPcMode) {
+        PcRemoteModelSheet(
+            pc = pc,
+            lang = lang,
+            onSelectMode = vm::pcSetMode,
+            onSelectModel = vm::pcSetModel,
+            onDismiss = { showPcModelSheet = false },
+        )
+    }
+
+    if (showPcChatsSheet && isPcMode) {
+        PcRemoteChatsSheet(
+            pc = pc,
+            lang = lang,
+            onRefresh = vm::pcRefreshSavedChats,
+            onNewChat = vm::pcNewChat,
+            onOpenChat = vm::pcOpenSavedChat,
+            onDeleteChat = vm::pcDeleteSavedChat,
+            onDismiss = { showPcChatsSheet = false },
         )
     }
 }

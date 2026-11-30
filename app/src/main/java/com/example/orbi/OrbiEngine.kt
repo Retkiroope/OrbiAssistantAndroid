@@ -48,6 +48,8 @@ import com.example.orbi.platform.OrbiScreenIndicatorOverlay
 import com.example.orbi.platform.PhoneActions
 import com.example.orbi.platform.VoiceListener
 import com.example.orbi.platform.VoiceSpeaker
+import com.example.orbi.remote.PcRemoteManager
+import com.example.orbi.remote.PcRemoteUiState
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -144,6 +146,7 @@ data class OrbiUiState(
     val accessibilityEnabled: Boolean = false,
     val overlayGranted: Boolean = false,
     val localLlm: LocalLlmState = LocalLlmState(),
+    val pcRemote: PcRemoteUiState = PcRemoteUiState(),
     val openChatNonce: Int = 0,
 ) {
     val lang: Lang get() = settings.lang
@@ -180,6 +183,7 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
     private val commandUsageStore = CommandUsageStore(File(app.filesDir, "command_usage.json"))
     private val creditMonitor = CreditMonitor(File(app.filesDir, "credit_usage.json"))
     private val localLlm = LocalLlmManager(app)
+    private val pcRemoteManager = PcRemoteManager(scope, prefs, keys)
     private val actions = PhoneActions(app, noteStore).apply {
         onScreenControlStarted = { toolName, opensExternalApp ->
             scope.launch {
@@ -243,6 +247,7 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
             accessibilityEnabled = OrbiAccessibilityService.isEnabled,
             overlayGranted = OrbiFloatingOverlay.canDraw(app),
             localLlm = localLlm.state.value,
+            pcRemote = pcRemoteManager.state.value,
         )
     )
     val uiState: StateFlow<OrbiUiState> = _uiState.asStateFlow()
@@ -283,6 +288,11 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
         scope.launch {
             localLlm.state.collect { llmState ->
                 _uiState.update { it.copy(localLlm = llmState) }
+            }
+        }
+        scope.launch {
+            pcRemoteManager.state.collect { remoteState ->
+                _uiState.update { it.copy(pcRemote = remoteState) }
             }
         }
     }
@@ -1272,6 +1282,12 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
         if (text.isEmpty() && attachments.isEmpty()) return
 
         val inAssist = snapshot.isAssistMode
+        if (!inAssist && snapshot.pcRemote.isActive) {
+            if (text.isNotEmpty()) {
+                pcRemoteManager.sendMessage(text)
+            }
+            return
+        }
         val matchedCustom = if (!bypassFastCommands && attachments.isEmpty()) customCommandStore.match(text) else null
         val effectiveText = matchedCustom?.sentence ?: text
         val parsedFast = if (!bypassFastCommands && attachments.isEmpty()) FastCommands.parse(effectiveText) else null
@@ -1836,9 +1852,18 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
     }
 
     fun stop() {
+        val pcActive = _uiState.value.pcRemote.isActive && !_uiState.value.isAssistMode
         stoppedManually = true
         stopConfirmListening()
         silenceHandler.removeCallbacks(silenceRunnable)
+        if (pcActive) {
+            listener.cancel()
+            speaker.stop()
+            pcRemoteManager.stop()
+            _uiState.update { it.copy(status = "", rmsLevel = 0f) }
+            updateOrb(OrbState.READY)
+            return
+        }
         localLlm.cancelActiveGeneration()
         activeJob?.cancel()
         speaker.stop()
@@ -1859,14 +1884,61 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
         updateOrb(OrbState.READY)
     }
 
+    // ---- Windows PC Remote Control (api: 2) ----
+
+    fun pcClearFeedback() = pcRemoteManager.clearPairingFeedback()
+
+    fun pcPing(baseUrl: String) = pcRemoteManager.ping(baseUrl, _uiState.value.lang)
+
+    fun pcPairAndConnect(baseUrl: String, pin: String, onConnected: () -> Unit = {}) =
+        pcRemoteManager.pairAndConnect(baseUrl, pin, _uiState.value.lang, onConnected)
+
+    fun pcReconnectSaved(onConnected: () -> Unit = {}) =
+        pcRemoteManager.reconnectSaved(_uiState.value.lang, onConnected)
+
+    fun pcDisconnect() = pcRemoteManager.disconnect()
+
+    fun pcSendMessage(text: String) = pcRemoteManager.sendMessage(text)
+
+    fun pcStop() = pcRemoteManager.stop()
+
+    fun pcNewChat() = pcRemoteManager.newChat()
+
+    fun pcSetMode(mode: String) = pcRemoteManager.setMode(mode)
+
+    fun pcSetModel(mode: String, model: String) = pcRemoteManager.setModel(mode, model)
+
+    fun pcToggleLanguage() = pcRemoteManager.toggleLanguage()
+
+    fun pcToggleMute() = pcRemoteManager.toggleMute()
+
+    fun pcSpeak(text: String) = pcRemoteManager.speak(text)
+
+    fun pcRefreshSavedChats() = pcRemoteManager.refreshSavedChats()
+
+    fun pcOpenSavedChat(id: String) = pcRemoteManager.openSavedChat(id)
+
+    fun pcDeleteSavedChat(id: String) = pcRemoteManager.deleteSavedChat(id)
+
+    fun pcRemoveQueueItem(index: Int) = pcRemoteManager.removeQueueItem(index)
+
+    fun pcCancelTimer(label: String) = pcRemoteManager.cancelTimer(label)
+
+    fun pcRespondConfirm(id: String, allow: Boolean) = pcRemoteManager.respondConfirm(id, allow)
+
     // ---- Voice Capture & Hands-Free Review Confirmation ----
 
     fun talkStart() {
         val snapshot = _uiState.value
+        val activeLang = if (snapshot.pcRemote.isActive && !snapshot.isAssistMode) {
+            snapshot.pcRemote.lang
+        } else {
+            snapshot.lang
+        }
         stopConfirmListening()
         if (!listener.available) {
             addNote(
-                snapshot.lang.t(
+                activeLang.t(
                     "Speech recognition is unavailable on this device.",
                     "Puheentunnistus ei ole käytettävissä tässä laitteessa.",
                 )
@@ -1880,13 +1952,13 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
         _uiState.update {
             it.copy(
                 currentAssistAnswer = if (it.isAssistMode || OrbiFloatingOverlay.isShowing) null else it.currentAssistAnswer,
-                status = it.lang.t("Listening…", "Kuunnellaan…"),
+                status = activeLang.t("Listening…", "Kuunnellaan…"),
                 lastLearnedBanner = null,
                 draftTokens = emptyList(),
             )
         }
         updateOrb(OrbState.LISTENING)
-        listener.start(snapshot.lang, fastSilence = snapshot.isAssistMode)
+        listener.start(activeLang, fastSilence = snapshot.isAssistMode)
     }
 
     override fun onReady() {
