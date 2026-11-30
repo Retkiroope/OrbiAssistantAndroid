@@ -50,6 +50,7 @@ import androidx.compose.ui.unit.dp
 import com.example.orbi.OrbiUiState
 import com.example.orbi.core.Models
 import com.example.orbi.core.Provider
+import com.example.orbi.core.ThinkingLevel
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.OrbiThemeTokens
 
@@ -62,6 +63,7 @@ fun ModelPickerSheet(
     onFetchLiveModels: (Provider) -> Unit,
     onOpenSettings: () -> Unit,
     onDismiss: () -> Unit,
+    onSelectThinkingLevel: (String) -> Unit = {},
 ) {
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     val lang = state.lang
@@ -325,14 +327,25 @@ fun ModelPickerSheet(
                         .padding(horizontal = 10.dp, vertical = 5.dp),
                 )
             } else if (selectedTab == Provider.GEMINI) {
+                val k1Prev = state.geminiKey1Preview?.takeIf { it.isNotBlank() }
+                val k2Prev = state.geminiKey2Preview?.takeIf { it.isNotBlank() }
                 val activeKeyBadge = if (state.settings.freeOnly) {
-                    lang.t("Active: Gemini Key 1 (Free models)", "Käytössä: Gemini-avain 1 (Ilmaiset mallit)")
-                } else if (state.hasGeminiKey2) {
-                    lang.t("Active: Gemini Key 2 (Paid / All models)", "Käytössä: Gemini-avain 2 (Maksulliset / Kaikki)")
-                } else {
+                    val suffix = k1Prev?.let { " · $it" }.orEmpty()
                     lang.t(
-                        "Using Key 1 — add Key 2 in Settings to separate paid billing",
-                        "Käytössä Avain 1 — lisää Avain 2 Asetuksissa maksullisille malleille",
+                        "Active: Gemini Key 1 (Free models$suffix)",
+                        "Käytössä: Gemini-avain 1 (Ilmaiset mallit$suffix)",
+                    )
+                } else if (state.hasGeminiKey2) {
+                    val suffix = k2Prev?.let { " · $it" }.orEmpty()
+                    lang.t(
+                        "Active: Gemini Key 2 (Paid / All models$suffix)",
+                        "Käytössä: Gemini-avain 2 (Maksulliset / Kaikki$suffix)",
+                    )
+                } else {
+                    val suffix = k1Prev?.let { " ($it)" }.orEmpty()
+                    lang.t(
+                        "Using Key 1$suffix — add Key 2 in Settings to separate paid billing",
+                        "Käytössä Avain 1$suffix — lisää Avain 2 Asetuksissa maksullisille malleille",
                     )
                 }
                 Text(
@@ -342,8 +355,42 @@ fun ModelPickerSheet(
                     modifier = Modifier
                         .clip(RoundedCornerShape(8.dp))
                         .background(MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.7f))
-                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                        .padding(horizontal = 10.dp, vertical = 5.dp)
+                        .testTag("gemini_active_key_badge"),
                 )
+
+                if (!state.settings.freeOnly && k1Prev != null && k2Prev != null && k1Prev == k2Prev) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(12.dp))
+                            .background(MaterialTheme.colorScheme.errorContainer.copy(alpha = 0.78f))
+                            .border(1.dp, MaterialTheme.colorScheme.error.copy(alpha = 0.6f), RoundedCornerShape(12.dp))
+                            .clickable {
+                                onDismiss()
+                                onOpenSettings()
+                            }
+                            .padding(12.dp)
+                            .testTag("gemini_identical_keys_warning"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Key,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.error,
+                            modifier = Modifier.size(18.dp),
+                        )
+                        Spacer(Modifier.width(10.dp))
+                        Text(
+                            text = lang.t(
+                                "Key 1 and Key 2 look identical ($k2Prev). Tap to check Settings so Key 2 uses your paid Gemini key.",
+                                "Avain 1 ja Avain 2 näyttävät samalta ($k2Prev). Napauta tarkistaaksesi Asetuksissa, että Avain 2 on maksullinen avain.",
+                            ),
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onErrorContainer,
+                        )
+                    }
+                }
             } else if (selectedTab == Provider.CLAUDE) {
                 Text(
                     text = lang.t(
@@ -361,6 +408,76 @@ fun ModelPickerSheet(
 
             val models = Models.forProvider(selectedTab, state.settings.freeOnly)
             val accent = providerAccent(selectedTab)
+            val activeModelForTab = when (selectedTab) {
+                Provider.ORBI_TOOLS -> state.settings.orbiToolsModel
+                Provider.LOCAL -> state.settings.localModel
+                Provider.GEMINI -> state.settings.geminiModel
+                Provider.OPENROUTER -> state.settings.openRouterModel
+                Provider.CLAUDE -> state.settings.claudeModel
+            }
+            val supportedThinking = Models.supportedThinkingLevels(selectedTab, activeModelForTab)
+            val activeThinking = Models.effectiveThinkingLevel(selectedTab, activeModelForTab, state.settings.thinkingLevel)
+
+            if (supportedThinking.isNotEmpty()) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                        .testTag("thinking_level_selector_card"),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = lang.t("THINKING LEVEL", "AJATTELUTASO"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                        Text(
+                            text = Models.shortLabel(activeModelForTab),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = accent,
+                        )
+                    }
+                    FlowRow(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalArrangement = Arrangement.spacedBy(6.dp),
+                    ) {
+                        supportedThinking.forEach { level ->
+                            val isSelected = level == activeThinking
+                            Box(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(
+                                        if (isSelected) accent.copy(alpha = 0.20f)
+                                        else MaterialTheme.colorScheme.surface
+                                    )
+                                    .border(
+                                        width = 1.dp,
+                                        color = if (isSelected) accent else MaterialTheme.colorScheme.outlineVariant,
+                                        shape = RoundedCornerShape(10.dp),
+                                    )
+                                    .clickable { onSelectThinkingLevel(level.id) }
+                                    .padding(horizontal = 11.dp, vertical = 6.dp)
+                                    .testTag("thinking_level_chip_${level.id}"),
+                            ) {
+                                Text(
+                                    text = level.label(lang),
+                                    style = MaterialTheme.typography.labelSmall,
+                                    color = if (isSelected) accent else MaterialTheme.colorScheme.onSurface,
+                                )
+                            }
+                        }
+                    }
+                }
+            }
 
             for (m in models) {
                 val selected = state.settings.provider == selectedTab && state.settings.model == m.id

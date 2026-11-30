@@ -1,5 +1,6 @@
 package com.example.orbi.remote
 
+import com.example.orbi.core.ResilientDns
 import okhttp3.Call
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -27,12 +28,14 @@ class PcRemoteClient {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
 
     private val apiClient = OkHttpClient.Builder()
+        .dns(ResilientDns)
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(20, TimeUnit.SECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)
         .build()
 
     private val sseClient = OkHttpClient.Builder()
+        .dns(ResilientDns)
         .connectTimeout(8, TimeUnit.SECONDS)
         .readTimeout(0, TimeUnit.MILLISECONDS)
         .writeTimeout(15, TimeUnit.SECONDS)

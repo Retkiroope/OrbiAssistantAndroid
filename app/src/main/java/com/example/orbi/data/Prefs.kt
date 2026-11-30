@@ -7,6 +7,7 @@ import android.util.Base64
 import com.example.orbi.core.Lang
 import com.example.orbi.core.Models
 import com.example.orbi.core.Provider
+import com.example.orbi.core.ThinkingLevel
 import java.security.KeyStore
 import javax.crypto.Cipher
 import javax.crypto.KeyGenerator
@@ -40,6 +41,7 @@ class Prefs(context: Context) {
         claudeModel = Models.resolve(Provider.CLAUDE, sp.getString("claude_model", null)),
         localModel = Models.resolve(Provider.LOCAL, sp.getString("local_model", null)),
         orbiToolsModel = Models.resolve(Provider.ORBI_TOOLS, sp.getString("orbitools_model", null)),
+        thinkingLevel = ThinkingLevel.of(sp.getString("thinking_level", null)).id,
         localAiEnabled = sp.getBoolean("local_ai_enabled", false),
         localFirstRouter = sp.getBoolean("local_first_router", false),
         localUseGpu = sp.getBoolean("local_use_gpu", false),
@@ -66,6 +68,7 @@ class Prefs(context: Context) {
             .putString("claude_model", s.claudeModel)
             .putString("local_model", s.localModel)
             .putString("orbitools_model", s.orbiToolsModel)
+            .putString("thinking_level", s.thinkingLevel)
             .putBoolean("local_ai_enabled", s.localAiEnabled)
             .putBoolean("local_first_router", s.localFirstRouter)
             .putBoolean("local_use_gpu", s.localUseGpu)
@@ -143,7 +146,7 @@ class SecureKeys(context: Context) {
         sp.edit().putString(keyName, Base64.encodeToString(payload, Base64.NO_WRAP)).apply()
     }
 
-    fun has(provider: Provider, index: Int = 1): Boolean = sp.contains(keySlot(provider, index))
+    fun has(provider: Provider, index: Int = 1): Boolean = get(provider, index).isNotEmpty()
 
     fun maskedPreview(provider: Provider, index: Int = 1): String? {
         val k = get(provider, index)
@@ -180,7 +183,7 @@ class SecureKeys(context: Context) {
         sp.edit().putString(PC_REMOTE_TOKEN_SLOT, Base64.encodeToString(payload, Base64.NO_WRAP)).apply()
     }
 
-    fun hasPcRemoteToken(): Boolean = sp.contains(PC_REMOTE_TOKEN_SLOT)
+    fun hasPcRemoteToken(): Boolean = getPcRemoteToken().isNotEmpty()
 
     private fun keySlot(provider: Provider, index: Int): String =
         if (index > 1) "${provider.id}_$index" else provider.id

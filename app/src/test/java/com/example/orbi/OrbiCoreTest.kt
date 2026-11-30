@@ -80,6 +80,11 @@ class OrbiCoreTest {
         assertEquals(Fast.Tool("volume_adjust", mapOf("direction" to "up", "step_percent" to 15)), FastCommands.parse("volume up"))
         assertEquals(Fast.Tool("flip_coin", emptyMap()), FastCommands.parse("flip a coin"))
         assertEquals(Fast.Tool("roll_dice", mapOf("sides" to 20)), FastCommands.parse("roll a d20"))
+        assertEquals(Fast.Tool("read_screen", emptyMap()), FastCommands.parse("what's on my screen"))
+        assertEquals(Fast.Tool("read_screen", emptyMap()), FastCommands.parse("what\u2019s on my screen?"))
+        assertEquals(Fast.Tool("read_screen", emptyMap()), FastCommands.parse("What is on the screen?"))
+        assertEquals(Fast.Tool("read_screen", emptyMap()), FastCommands.parse("read my screen"))
+        assertEquals(Fast.Tool("read_screen", emptyMap()), FastCommands.parse("mitä ruudulla näkyy?"))
     }
 
     @Test
@@ -223,5 +228,220 @@ class OrbiCoreTest {
         usageStore.removeKey(com.example.orbi.core.CommandUsage.customKey(musicCmd.id))
         val afterRemove = usageStore.rankedCommands(customStore.all(), Lang.EN)
         assertTrue(afterRemove.none { it.label == "Music mode" })
+    }
+
+    @Test
+    fun resilientDnsFiltersPrivateHostsAndSortsIpv4AheadOfIpv6() {
+        assertTrue(com.example.orbi.core.ResilientDns.isPublicFqdn("generativelanguage.googleapis.com"))
+        assertTrue(com.example.orbi.core.ResilientDns.isPublicFqdn("openrouter.ai"))
+        assertTrue(com.example.orbi.core.ResilientDns.isPublicFqdn("api.anthropic.com."))
+
+        assertFalse(com.example.orbi.core.ResilientDns.isPublicFqdn("localhost"))
+        assertFalse(com.example.orbi.core.ResilientDns.isPublicFqdn("orbi-desktop.local"))
+        assertFalse(com.example.orbi.core.ResilientDns.isPublicFqdn("home-pc.lan"))
+        assertFalse(com.example.orbi.core.ResilientDns.isPublicFqdn("desktop.tail1234.ts.net"))
+        assertFalse(com.example.orbi.core.ResilientDns.isPublicFqdn("192.168.1.50"))
+        assertFalse(com.example.orbi.core.ResilientDns.isPublicFqdn("100.90.12.4"))
+        assertFalse(com.example.orbi.core.ResilientDns.isPublicFqdn("[2606:4700:4700::1111]"))
+        assertFalse(com.example.orbi.core.ResilientDns.isPublicFqdn("2606:4700:4700::1111"))
+
+        val ipv6 = java.net.InetAddress.getByName("2606:4700:4700::1111")
+        val ipv4 = java.net.InetAddress.getByName("1.1.1.1")
+        val sorted = com.example.orbi.core.ResilientDns.sortIpv4First(listOf(ipv6, ipv4))
+        assertEquals(ipv4, sorted[0])
+        assertEquals(ipv6, sorted[1])
+    }
+
+    @Test
+    fun geminiBrainFallsBackFrom503StreamToGenerateContentAndFormatsArrayErrorsWithKeyLabel() {
+        val steps = mutableListOf<String>()
+        val label = Models.geminiKeyLabel("AIzaSyTestPaidKey9876", isKey2Paid = true, lang = Lang.EN)
+        assertEquals("Key 2 Paid …9876", label)
+
+        var restCalls = 0
+        val brainOk = com.example.orbi.core.GeminiBrain(
+            apiKey = "AIzaSyTestPaidKey9876",
+            model = "gemini-3.8-pro",
+            tools = com.example.orbi.core.ToolRunner { _, _ -> "ok" },
+            secondaryApiKey = "",
+            keyLabel = label,
+            thinkingLevel = com.example.orbi.core.ThinkingLevel.HIGH,
+            http = com.example.orbi.core.HttpPost { url, _, body ->
+                restCalls++
+                assertTrue(url.endsWith("/models/gemini-3.8-pro:generateContent"))
+                assertTrue(body.contains("\"thinkingLevel\":\"HIGH\""))
+                200 to """{"candidates":[{"content":{"role":"model","parts":[{"thought":true,"text":"1. Analyzed"},{"text":"Recovered via REST"}]}}]}"""
+            },
+            streamHttp = { url, _, _, _ ->
+                assertTrue(url.contains(":streamGenerateContent?alt=sse"))
+                503 to """[{"error":{"code":503,"message":"The model is overloaded.","status":"UNAVAILABLE"}}]"""
+            },
+            sleep = {},
+        )
+
+        val reply = brainOk.respond(
+            com.example.orbi.core.Ask(
+                history = emptyList(),
+                text = "Hello",
+                spoken = false,
+                lang = Lang.EN,
+                notes = emptyList(),
+                onStep = { steps.add(it) },
+            )
+        )
+        assertEquals(1, restCalls)
+        assertEquals("Recovered via REST", reply.text)
+        assertEquals("1. Analyzed", reply.thinking)
+        assertTrue(steps.first().contains("Key 2 Paid …9876"))
+
+        // When both stream and REST return 503 JSON array errors, exact model + keyLabel + message surface
+        val brainFail = com.example.orbi.core.GeminiBrain(
+            apiKey = "AIzaSyTestPaidKey9876",
+            model = "gemini-3.8-pro",
+            tools = com.example.orbi.core.ToolRunner { _, _ -> "ok" },
+            secondaryApiKey = "",
+            keyLabel = label,
+            http = com.example.orbi.core.HttpPost { _, _, _ ->
+                503 to """[{"error":{"code":503,"message":"Spikes in demand on this model.","status":"UNAVAILABLE"}}]"""
+            },
+            streamHttp = { _, _, _, _ ->
+                503 to """[{"error":{"code":503,"message":"Spikes in demand on this model.","status":"UNAVAILABLE"}}]"""
+            },
+            sleep = {},
+        )
+        val err = runCatching {
+            brainFail.respond(
+                com.example.orbi.core.Ask(
+                    history = emptyList(),
+                    text = "Hello",
+                    spoken = false,
+                    lang = Lang.EN,
+                    notes = emptyList(),
+                )
+            )
+        }.exceptionOrNull()
+        assertNotNull(err)
+        assertTrue(err!!.message!!.contains("gemini-3.8-pro"))
+        assertTrue(err.message!!.contains("Key 2 Paid …9876"))
+        assertTrue(err.message!!.contains("Spikes in demand"))
+    }
+
+    @Test
+    fun thinkingLevelsResolveAcrossProvidersAndAutoRetryOnHttp400() {
+        val lv = com.example.orbi.core.ThinkingLevel.entries
+        assertEquals(
+            listOf(
+                com.example.orbi.core.ThinkingLevel.AUTO,
+                com.example.orbi.core.ThinkingLevel.LOW,
+                com.example.orbi.core.ThinkingLevel.MEDIUM,
+                com.example.orbi.core.ThinkingLevel.HIGH,
+            ),
+            Models.supportedThinkingLevels(Provider.GEMINI, "gemini-3.8-pro")
+        )
+        assertEquals(
+            listOf(
+                com.example.orbi.core.ThinkingLevel.AUTO,
+                com.example.orbi.core.ThinkingLevel.MINIMAL,
+                com.example.orbi.core.ThinkingLevel.LOW,
+                com.example.orbi.core.ThinkingLevel.MEDIUM,
+                com.example.orbi.core.ThinkingLevel.HIGH,
+            ),
+            Models.supportedThinkingLevels(Provider.GEMINI, "gemini-3.8-flash")
+        )
+        assertTrue(Models.supportedThinkingLevels(Provider.GEMINI, "gemma-3-27b-it").isEmpty())
+        assertTrue(Models.supportedThinkingLevels(Provider.ORBI_TOOLS, "orbi-tools").isEmpty())
+        assertTrue(Models.supportedThinkingLevels(Provider.LOCAL, "qwen3-0.6b").isEmpty())
+        assertTrue(Models.supportedThinkingLevels(Provider.CLAUDE, "claude-sonnet-5-5").contains(com.example.orbi.core.ThinkingLevel.HIGH))
+        assertTrue(Models.supportedThinkingLevels(Provider.OPENROUTER, "deepseek/deepseek-r1:free").contains(com.example.orbi.core.ThinkingLevel.MEDIUM))
+        assertTrue(Models.supportedThinkingLevels(Provider.OPENROUTER, "meta-llama/llama-4-scout").isEmpty())
+        assertTrue(lv.isNotEmpty())
+
+        // ClaudeBrain sends budget_tokens + adjusted max_tokens and retries without thinking on HTTP 400
+        val claudeBodies = mutableListOf<String>()
+        val claude = com.example.orbi.core.ClaudeBrain(
+            apiKey = "sk-ant-test",
+            model = "claude-sonnet-5-5",
+            tools = com.example.orbi.core.ToolRunner { _, _ -> "ok" },
+            thinkingLevel = com.example.orbi.core.ThinkingLevel.MEDIUM,
+            http = com.example.orbi.core.HttpPost { _, _, body ->
+                claudeBodies.add(body)
+                if (body.contains("\"thinking\"")) {
+                    400 to """{"error":{"message":"thinking is not supported for this endpoint"}}"""
+                } else {
+                    200 to """{"model":"claude-sonnet-5-5","stop_reason":"end_turn","content":[{"type":"text","text":"Claude ok"}]}"""
+                }
+            },
+            sleep = {},
+        )
+        val claudeReply = claude.respond(
+            com.example.orbi.core.Ask(emptyList(), "Test", false, Lang.EN, emptyList())
+        )
+        assertEquals("Claude ok", claudeReply.text)
+        assertEquals(2, claudeBodies.size)
+        assertTrue(claudeBodies[0].contains("\"budget_tokens\":6144"))
+        assertTrue(claudeBodies[0].contains("\"max_tokens\":14336"))
+        assertFalse(claudeBodies[1].contains("\"thinking\""))
+    }
+
+    @Test
+    fun openAiCompatHandlesNullReasoningExtractsDetailsAndStreamsInlineThink() {
+        val streamedThinking = mutableListOf<String>()
+        val openRouterPayloads = mutableListOf<String>()
+
+        val streamBrain = com.example.orbi.core.OpenAiCompatBrain(
+            provider = Provider.OPENROUTER,
+            apiKey = "sk-or-test",
+            model = "qwen/qwen3-32b:free",
+            tools = com.example.orbi.core.ToolRunner { _, _ -> "ok" },
+            thinkingLevel = com.example.orbi.core.ThinkingLevel.LOW,
+            http = com.example.orbi.core.HttpPost { _, _, _ -> 500 to "" },
+            streamHttp = { _, _, body, onLine ->
+                openRouterPayloads.add(body)
+                if (body.contains("\"reasoning\"")) {
+                    400 to """{"error":{"message":"reasoning parameter rejected"}}"""
+                } else {
+                    onLine("""data: {"choices":[{"delta":{"reasoning":null,"content":"<thi"}}]}""")
+                    onLine("""data: {"choices":[{"delta":{"reasoning":null,"content":"nk>\n1. Check A\n- Item B</th"}}]}""")
+                    onLine("""data: {"choices":[{"delta":{"content":"ink>\nVisible final answer"}}]}""")
+                    onLine("data: [DONE]")
+                    200 to ""
+                }
+            },
+            sleep = {},
+        )
+
+        val streamReply = streamBrain.respond(
+            com.example.orbi.core.Ask(
+                history = emptyList(),
+                text = "Solve",
+                spoken = false,
+                lang = Lang.EN,
+                notes = emptyList(),
+                onStreamThinking = { streamedThinking.add(it) },
+            )
+        )
+        assertEquals(2, openRouterPayloads.size)
+        assertTrue(openRouterPayloads[0].contains("\"effort\":\"low\""))
+        assertFalse(openRouterPayloads[1].contains("\"reasoning\""))
+        assertEquals("Visible final answer", streamReply.text)
+        assertEquals("1. Check A\n- Item B", streamReply.thinking)
+        assertTrue(streamedThinking.isNotEmpty() && streamedThinking.last().contains("1. Check A"))
+
+        // Non-streaming: "reasoning": null must not shadow reasoning_details
+        val restBrain = com.example.orbi.core.OpenAiCompatBrain(
+            provider = Provider.OPENROUTER,
+            apiKey = "sk-or-test",
+            model = "openrouter/free",
+            tools = com.example.orbi.core.ToolRunner { _, _ -> "ok" },
+            http = com.example.orbi.core.HttpPost { _, _, _ ->
+                200 to """{"model":"openrouter/free","choices":[{"message":{"role":"assistant","reasoning":null,"reasoning_details":[{"type":"reasoning.text","text":"1. First detail\n2. Second detail"}],"content":"Done!"}}]}"""
+            },
+            sleep = {},
+        )
+        val restReply = restBrain.respond(
+            com.example.orbi.core.Ask(emptyList(), "Hi", false, Lang.EN, emptyList())
+        )
+        assertEquals("Done!", restReply.text)
+        assertEquals("1. First detail\n2. Second detail", restReply.thinking)
     }
 }

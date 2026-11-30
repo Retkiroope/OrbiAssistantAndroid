@@ -3,6 +3,7 @@ package com.example.orbi.desktop
 import com.example.orbi.core.Lang
 import com.example.orbi.core.Models
 import com.example.orbi.core.Provider
+import com.example.orbi.core.ThinkingLevel
 import com.example.orbi.data.RemoteSessionStore
 import com.example.orbi.data.Settings
 import com.sun.jna.platform.win32.Crypt32Util
@@ -32,6 +33,7 @@ class DesktopPrefsStore(private val dataDir: File) : RemoteSessionStore {
             claudeModel = Models.resolve(Provider.CLAUDE, obj.optString("claude_model", "").ifBlank { null }),
             localModel = Models.resolve(Provider.LOCAL, obj.optString("local_model", "").ifBlank { null }),
             orbiToolsModel = Models.resolve(Provider.ORBI_TOOLS, obj.optString("orbitools_model", "").ifBlank { null }),
+            thinkingLevel = ThinkingLevel.of(obj.optString("thinking_level", ThinkingLevel.AUTO.id)).id,
             localAiEnabled = obj.optBoolean("local_ai_enabled", false),
             localFirstRouter = obj.optBoolean("local_first_router", false),
             localUseGpu = obj.optBoolean("local_use_gpu", false),
@@ -60,6 +62,7 @@ class DesktopPrefsStore(private val dataDir: File) : RemoteSessionStore {
             put("claude_model", s.claudeModel)
             put("local_model", s.localModel)
             put("orbitools_model", s.orbiToolsModel)
+            put("thinking_level", s.thinkingLevel)
             put("local_ai_enabled", s.localAiEnabled)
             put("local_first_router", s.localFirstRouter)
             put("local_use_gpu", s.localUseGpu)
@@ -93,6 +96,43 @@ class DesktopPrefsStore(private val dataDir: File) : RemoteSessionStore {
         @Synchronized set(value) {
             val obj = readJson(prefsFile).put("always_on_top", value)
             writeJson(prefsFile, obj)
+        }
+
+    data class PopupSavedBounds(
+        val x: Int,
+        val y: Int,
+        val width: Int,
+        val height: Int,
+        val customSize: Boolean,
+    )
+
+    var popupBounds: PopupSavedBounds?
+        @Synchronized get() {
+            val obj = readJson(prefsFile).optJSONObject("popup_bounds") ?: return null
+            val w = obj.optInt("w", -1)
+            val h = obj.optInt("h", -1)
+            if (w < 320 || h < 140) return null
+            val x = obj.optInt("x", Int.MIN_VALUE)
+            val y = obj.optInt("y", Int.MIN_VALUE)
+            val customSize = obj.optBoolean("customSize", false)
+            return PopupSavedBounds(x = x, y = y, width = w, height = h, customSize = customSize)
+        }
+        @Synchronized set(value) {
+            val root = readJson(prefsFile)
+            if (value == null) {
+                root.remove("popup_bounds")
+            } else {
+                root.put(
+                    "popup_bounds",
+                    JSONObject()
+                        .put("x", value.x)
+                        .put("y", value.y)
+                        .put("w", value.width)
+                        .put("h", value.height)
+                        .put("customSize", value.customSize),
+                )
+            }
+            writeJson(prefsFile, root)
         }
 
     override var pcRemoteBaseUrl: String?

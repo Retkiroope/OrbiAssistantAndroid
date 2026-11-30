@@ -131,7 +131,7 @@ object FastCommands {
     }
 
     private fun parseDelayed(raw: String): Fast.Delayed? {
-        val low = normalizeSpeech(raw.lowercase())
+        val low = normalizeSpeech(raw.lowercase().replace('\u2019', '\''))
         if (Regex("\\b(timer|ajastin)\\b").containsMatchIn(low)) return null
 
         val durUnit = "(?:hours?|hrs?|h|tuntia|tunti|tunnin|minutes?|mins?|m|minuuttia|minuutti|minuutin|seconds?|secs?|s|sekuntia|sekunti|sekunnin)"
@@ -180,7 +180,7 @@ object FastCommands {
         var raw = rawInput.trim().trimEnd('.', '!', '?')
         raw = POLITE.replace(raw, "").let { TRAIL.replace(it, "") }.trim()
         if (raw.isEmpty()) return null
-        val low = normalizeSpeech(raw.lowercase())
+        val low = normalizeSpeech(raw.lowercase().replace('\u2019', '\''))
 
         if (low.matches(Regex("new (?:chat|conversation)|uusi keskustelu|uusi"))) return Fast.NewChat
 
@@ -299,7 +299,17 @@ object FastCommands {
         }
 
         // Accessibility screen interaction
-        if (low.matches(Regex("lue (?:näyttö|ruutu|teksti|näytön sisältö)|mitä näytöllä (?:lukee|on)|read (?:the )?screen|read text"))) {
+        if (low.matches(
+                Regex(
+                    "lue (?:mun |minun |tämä )?(?:näyttö|ruutu|teksti|näytön sisältö|ruudun sisältö|ruudun teksti)|" +
+                        "mitä (?:mun |minun |tässä )?(?:näytöllä|ruudulla|näytössä|ruudussa) (?:lukee|on|näkyy)(?: nyt)?|" +
+                        "katso (?:näyttöä|ruutua|mitä näytöllä on|mitä ruudulla on)|" +
+                        "read (?:the |my |this )?screen(?: text)?|read (?:the )?text(?: on (?:the |my |this )?screen)?|" +
+                        "(?:(?:tell me |show me |show )?(?:what's|whats|what is)|describe|check|look at|see|read) (?:on )?(?:the |my |this )?screen(?: right now)?|" +
+                        "what do you see(?: on (?:the |my |this )?screen)?"
+                )
+            )
+        ) {
             return Fast.Tool("read_screen", emptyMap())
         }
         Regex("^(?:long press|long-press|hold|paina pitkään|pidä pohjassa)\\s+(.+)$", RegexOption.IGNORE_CASE).find(raw)?.let {

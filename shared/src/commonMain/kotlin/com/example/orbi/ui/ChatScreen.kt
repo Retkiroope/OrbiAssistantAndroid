@@ -116,6 +116,7 @@ import com.example.orbi.OrbState
 import com.example.orbi.OrbiUiState
 import com.example.orbi.core.Lang
 import com.example.orbi.core.Models
+import com.example.orbi.core.ThinkingLevel
 import com.example.orbi.core.Turn
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.OrbiThemeTokens
@@ -219,6 +220,17 @@ fun ChatScreen(
             }
             else -> providerAccent(state.settings.provider)
         }
+        val activeHeaderThinkingLevel: ThinkingLevel? = if (
+            !isPcMode && !(state.desktop.isDesktopApp && state.desktop.bridgeConnected && state.desktop.modes.isNotEmpty())
+        ) {
+            Models.effectiveThinkingLevel(
+                state.settings.provider,
+                state.settings.model,
+                state.settings.thinkingLevel,
+            ).takeIf { it != ThinkingLevel.AUTO }
+        } else {
+            null
+        }
 
         if (state.desktop.isDesktopApp) {
             // =========================================================================
@@ -272,7 +284,7 @@ fun ChatScreen(
                 Box {
                     Row(
                         modifier = Modifier
-                            .widthIn(max = 200.dp)
+                            .widthIn(max = 240.dp)
                             .clip(RoundedCornerShape(10.dp))
                             .background(Color(0xFF191E2A))
                             .border(1.dp, modelAccent.copy(alpha = 0.40f), RoundedCornerShape(10.dp))
@@ -295,7 +307,21 @@ fun ChatScreen(
                             color = MaterialTheme.colorScheme.onSurface,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false),
                         )
+                        if (activeHeaderThinkingLevel != null) {
+                            Spacer(Modifier.width(5.dp))
+                            Text(
+                                text = activeHeaderThinkingLevel.shortLabel(lang),
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = ext.thinking,
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(6.dp))
+                                    .background(ext.thinking.copy(alpha = 0.16f))
+                                    .padding(horizontal = 5.dp, vertical = 1.dp)
+                                    .testTag("header_thinking_level_chip"),
+                            )
+                        }
                         Spacer(Modifier.width(2.dp))
                         Icon(
                             imageVector = Icons.Filled.KeyboardArrowDown,
@@ -619,7 +645,21 @@ fun ChatScreen(
                         color = MaterialTheme.colorScheme.onSurface,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
                     )
+                    if (activeHeaderThinkingLevel != null) {
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = activeHeaderThinkingLevel.shortLabel(lang),
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                            color = ext.thinking,
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(ext.thinking.copy(alpha = 0.16f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                                .testTag("header_thinking_level_chip"),
+                        )
+                    }
                     Spacer(Modifier.width(4.dp))
                     Icon(
                         imageVector = Icons.Filled.KeyboardArrowDown,

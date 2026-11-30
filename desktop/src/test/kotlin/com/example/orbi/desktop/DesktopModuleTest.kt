@@ -95,6 +95,19 @@ class DesktopModuleTest {
             assertEquals("test-dummy-value-12345678", store.getKey(Provider.GEMINI, 1))
             store.setKey(Provider.GEMINI, "", 1)
             assertEquals("", store.getKey(Provider.GEMINI, 1))
+
+            store.popupBounds = DesktopPrefsStore.PopupSavedBounds(
+                x = 240,
+                y = 620,
+                width = 560,
+                height = 360,
+                customSize = true,
+            )
+            val loadedBounds = store.popupBounds
+            assertNotNull(loadedBounds)
+            assertEquals(560, loadedBounds!!.width)
+            assertEquals(360, loadedBounds.height)
+            assertTrue(loadedBounds.customSize)
         } finally {
             tmpDir.deleteRecursively()
         }

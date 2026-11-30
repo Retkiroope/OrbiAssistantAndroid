@@ -324,6 +324,112 @@ object Models {
         }
         return shortLabel(clean)
     }
+
+    fun supportedThinkingLevels(provider: Provider, modelId: String): List<ThinkingLevel> {
+        val low = modelId.trim().lowercase().removePrefix("models/")
+        if (low.isEmpty()) return emptyList()
+        return when (provider) {
+            Provider.ORBI_TOOLS, Provider.LOCAL -> emptyList()
+            Provider.GEMINI -> when {
+                low.contains("gemma") -> emptyList()
+                low.contains("pro") || low.contains("neon") || low.contains("carbon") || low.contains("hydrogen") ->
+                    listOf(ThinkingLevel.AUTO, ThinkingLevel.LOW, ThinkingLevel.MEDIUM, ThinkingLevel.HIGH)
+                low.contains("robotics") || ((low.contains("gemini-3") || low.contains("gemini-4")) && low.contains("flash")) ->
+                    listOf(
+                        ThinkingLevel.AUTO,
+                        ThinkingLevel.MINIMAL,
+                        ThinkingLevel.LOW,
+                        ThinkingLevel.MEDIUM,
+                        ThinkingLevel.HIGH,
+                    )
+                else ->
+                    listOf(
+                        ThinkingLevel.AUTO,
+                        ThinkingLevel.OFF,
+                        ThinkingLevel.LOW,
+                        ThinkingLevel.MEDIUM,
+                        ThinkingLevel.HIGH,
+                    )
+            }
+            Provider.CLAUDE -> listOf(
+                ThinkingLevel.AUTO,
+                ThinkingLevel.OFF,
+                ThinkingLevel.LOW,
+                ThinkingLevel.MEDIUM,
+                ThinkingLevel.HIGH,
+            )
+            Provider.OPENROUTER -> {
+                val isReasoning = low == "openrouter/free" ||
+                    low.contains("deepseek") ||
+                    low.contains("qwen") ||
+                    low.contains("r1") ||
+                    low.contains("think") ||
+                    low.contains("reason") ||
+                    low.contains("nemotron") ||
+                    low.contains("glm") ||
+                    low.contains("minimax") ||
+                    low.contains("gemini-3") ||
+                    low.contains("gemini-4") ||
+                    low.contains("claude") ||
+                    low.contains("gpt-5") ||
+                    low.contains("/o1") || low.startsWith("o1") ||
+                    low.contains("/o3") || low.startsWith("o3") ||
+                    low.contains("/o4") || low.startsWith("o4")
+                if (isReasoning) {
+                    listOf(
+                        ThinkingLevel.AUTO,
+                        ThinkingLevel.OFF,
+                        ThinkingLevel.LOW,
+                        ThinkingLevel.MEDIUM,
+                        ThinkingLevel.HIGH,
+                    )
+                } else {
+                    emptyList()
+                }
+            }
+        }
+    }
+
+    fun effectiveThinkingLevel(provider: Provider, modelId: String, requested: String?): ThinkingLevel {
+        val supported = supportedThinkingLevels(provider, modelId)
+        if (supported.isEmpty()) return ThinkingLevel.AUTO
+        val parsed = ThinkingLevel.of(requested)
+        return if (parsed in supported) parsed else ThinkingLevel.AUTO
+    }
+
+    fun geminiKeyLabel(key: String, isKey2Paid: Boolean, lang: Lang = Lang.EN): String {
+        val clean = key.trim()
+        if (clean.isEmpty()) return ""
+        val suffix = if (clean.length >= 4) "…${clean.takeLast(4)}" else "••••"
+        return if (isKey2Paid) {
+            lang.t("Key 2 Paid $suffix", "Avain 2 Maksullinen $suffix")
+        } else {
+            lang.t("Key 1 Free $suffix", "Avain 1 Ilmainen $suffix")
+        }
+    }
+}
+
+enum class ThinkingLevel(
+    val id: String,
+    val labelEn: String,
+    val labelFi: String,
+    val shortLabelEn: String,
+    val shortLabelFi: String,
+) {
+    AUTO("auto", "Auto", "Auto", "Auto", "Auto"),
+    OFF("off", "Off", "Pois", "Off", "Pois"),
+    MINIMAL("minimal", "Minimal", "Minimi", "Min", "Min"),
+    LOW("low", "Low", "Matala", "Low", "Mat"),
+    MEDIUM("medium", "Medium", "Keskitaso", "Med", "Keski"),
+    HIGH("high", "High", "Korkea", "High", "Korkea");
+
+    fun label(lang: Lang): String = lang.t(labelEn, labelFi)
+    fun shortLabel(lang: Lang): String = lang.t(shortLabelEn, shortLabelFi)
+
+    companion object {
+        fun of(id: String?): ThinkingLevel =
+            entries.firstOrNull { it.id.equals(id?.trim(), ignoreCase = true) } ?: AUTO
+    }
 }
 
 data class PromptAttachment(

@@ -110,6 +110,12 @@ class DesktopOrbiController(
     @Volatile
     var isMainWindowMinimized: Boolean = false
 
+    fun loadPopupBounds(): DesktopPrefsStore.PopupSavedBounds? = prefs.popupBounds
+
+    fun savePopupBounds(bounds: DesktopPrefsStore.PopupSavedBounds) {
+        prefs.popupBounds = bounds
+    }
+
     private var chatId: String = UUID.randomUUID().toString()
     private var activeJob: Job? = null
     private var sseJob: Job? = null
@@ -1212,6 +1218,11 @@ class DesktopOrbiController(
         updateSettings(_uiState.value.settings.copy(freeOnly = freeOnly))
     }
 
+    override fun setThinkingLevel(level: String) {
+        val resolved = com.example.orbi.core.ThinkingLevel.of(level).id
+        updateSettings(_uiState.value.settings.copy(thinkingLevel = resolved))
+    }
+
     override fun pickModel(provider: Provider, modelId: String) {
         val s = _uiState.value.settings
         val next = when (provider) {
@@ -1724,9 +1735,9 @@ class DesktopOrbiController(
                     when (s.provider) {
                         Provider.GEMINI -> {
                             val key1 = prefs.getKey(Provider.GEMINI, 1)
-                            val key2 = prefs.getKey(Provider.GEMINI, 2)
-                            val primary = if (s.freeOnly) key1 else key2.ifBlank { key1 }
-                            val secondary = if (s.freeOnly) "" else if (primary == key2) key1 else ""
+                            val key2 = if (s.freeOnly) "" else prefs.getKey(Provider.GEMINI, 2)
+                            val usingKey2 = key2.isNotBlank()
+                            val primary = if (usingKey2) key2 else key1
                             if (primary.isBlank()) throw BrainError(
                                 s.lang.t("Add a Gemini API key in Settings → Keys.", "Lisää Gemini-avain Asetukset → Avaimet.")
                             )
@@ -1734,7 +1745,9 @@ class DesktopOrbiController(
                                 apiKey = primary,
                                 model = s.geminiModel,
                                 tools = runner,
-                                secondaryApiKey = secondary,
+                                secondaryApiKey = "",
+                                keyLabel = Models.geminiKeyLabel(primary, isKey2Paid = usingKey2, lang = s.lang),
+                                thinkingLevel = Models.effectiveThinkingLevel(Provider.GEMINI, s.geminiModel, s.thinkingLevel),
                             ).respond(ask)
                         }
                         Provider.OPENROUTER -> {
@@ -1747,6 +1760,7 @@ class DesktopOrbiController(
                                 apiKey = key,
                                 model = s.openRouterModel,
                                 tools = runner,
+                                thinkingLevel = Models.effectiveThinkingLevel(Provider.OPENROUTER, s.openRouterModel, s.thinkingLevel),
                             ).respond(ask)
                         }
                         Provider.CLAUDE -> {
@@ -1758,6 +1772,7 @@ class DesktopOrbiController(
                                 apiKey = key,
                                 model = s.claudeModel,
                                 tools = runner,
+                                thinkingLevel = Models.effectiveThinkingLevel(Provider.CLAUDE, s.claudeModel, s.thinkingLevel),
                             ).respond(ask)
                         }
                         else -> throw BrainError(

@@ -547,6 +547,11 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
         updateSettings(updated)
     }
 
+    fun setThinkingLevel(level: String) {
+        val resolved = com.example.orbi.core.ThinkingLevel.of(level).id
+        updateSettings(_uiState.value.settings.copy(thinkingLevel = resolved))
+    }
+
     fun fetchLiveProviderModels(provider: Provider) {
         if (provider == Provider.GEMINI) {
             testGeminiKeyAndFetchModels()
@@ -1300,15 +1305,83 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                         }
                         val result = withContext(Dispatchers.IO) { actions.run(fast.name, argsJson) }
                         _uiState.update { it.copy(notes = noteStore.all()) }
-                        deliverAnswer(
-                            reply = result,
-                            modelLabel = "OrbiTools",
-                            spoken = spoken,
-                            thinking = null,
-                            steps = recordedSteps.toList(),
-                            inAssist = inAssist,
-                            sourcePrompt = text,
-                        )
+
+                        if (fast.name == "read_screen") {
+                            OrbiScreenIndicatorOverlay.setActiveControl(app, false)
+                            _uiState.update { it.copy(isScreenControlling = false, screenControlAction = null) }
+                        }
+
+                        val sNow = _uiState.value.settings
+                        val smartEnabled = sNow.localAiEnabled &&
+                            sNow.orbiToolsModel == Models.ORBI_TOOLS_SMART_ID &&
+                            (sNow.provider == Provider.ORBI_TOOLS || sNow.provider == Provider.LOCAL || sNow.localFirstRouter)
+                        val shouldSummarizeScreen = fast.name == "read_screen" &&
+                            smartEnabled &&
+                            result.length > 40 &&
+                            !result.startsWith("Accessibility Service is off", ignoreCase = true) &&
+                            !result.startsWith("No readable text", ignoreCase = true)
+                        val chosenLocalId = if (shouldSummarizeScreen) {
+                            if (localLlm.hasModelFile(sNow.localModel)) sNow.localModel else localLlm.firstAvailableModelId()
+                        } else null
+
+                        if (chosenLocalId != null) {
+                            val summaryReply = runCatching {
+                                localLlm.summarizeToolOutput(
+                                    userPrompt = text,
+                                    toolName = fast.name,
+                                    rawToolOutput = result,
+                                    lang = lang,
+                                    modelId = chosenLocalId,
+                                    useGpu = sNow.localUseGpu,
+                                    autoUnloadMinutes = sNow.localAutoUnloadMinutes,
+                                    onStep = { st -> scope.launch { pushStep(st) } },
+                                    onStreamText = { partial ->
+                                        scope.launch { _uiState.update { it.copy(streamingText = partial) } }
+                                    },
+                                    onStreamThinking = { partialThink ->
+                                        scope.launch { _uiState.update { it.copy(streamingThinking = partialThink) } }
+                                    },
+                                )
+                            }.getOrNull()
+
+                            if (summaryReply != null && summaryReply.text.isNotBlank()) {
+                                _uiState.update {
+                                    it.copy(
+                                        sessionRequests = it.sessionRequests + 1,
+                                        sessionTokens = it.sessionTokens + summaryReply.usage.totalTokens,
+                                    )
+                                }
+                                deliverAnswer(
+                                    reply = summaryReply.text,
+                                    modelLabel = "OrbiTools Smart · ${Models.shortLabel(chosenLocalId)}",
+                                    spoken = spoken,
+                                    thinking = summaryReply.thinking,
+                                    steps = recordedSteps.toList(),
+                                    inAssist = inAssist,
+                                    sourcePrompt = text,
+                                )
+                            } else {
+                                deliverAnswer(
+                                    reply = result,
+                                    modelLabel = "OrbiTools",
+                                    spoken = spoken,
+                                    thinking = null,
+                                    steps = recordedSteps.toList(),
+                                    inAssist = inAssist,
+                                    sourcePrompt = text,
+                                )
+                            }
+                        } else {
+                            deliverAnswer(
+                                reply = result,
+                                modelLabel = "OrbiTools",
+                                spoken = spoken,
+                                thinking = null,
+                                steps = recordedSteps.toList(),
+                                inAssist = inAssist,
+                                sourcePrompt = text,
+                            )
+                        }
                     }
 
                     else -> {
@@ -1330,8 +1403,13 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                             localLlm.firstAvailableModelId() != null
 
                         var handledLocally = false
+                        val smartOrbiToolsPref = currentSettings.orbiToolsModel == Models.ORBI_TOOLS_SMART_ID
                         if (useLocalDirectly || useLocalForSmartOrbiTools || tryLocalFirstRouter) {
-                            val localBadgeName = if (useLocalForSmartOrbiTools) "OrbiTools Smart" else "Local AI"
+                            val localBadgeName = if (useLocalForSmartOrbiTools || (tryLocalFirstRouter && smartOrbiToolsPref)) {
+                                "OrbiTools Smart"
+                            } else {
+                                "Local AI"
+                            }
                             if (!currentSettings.localAiEnabled) {
                                 val offMsg = lang.t(
                                     "On-Device Local AI is currently switched OFF (0 MB RAM). Turn it on in Settings → AI & Phone → On-Device Local AI, or switch to standard OrbiTools.",
@@ -1410,7 +1488,7 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                                                 notes = noteStore.all(),
                                             )
                                         }
-                                        val badge = if (useLocalForSmartOrbiTools) {
+                                        val badge = if (useLocalForSmartOrbiTools || (tryLocalFirstRouter && smartOrbiToolsPref)) {
                                             "OrbiTools Smart · ${Models.shortLabel(chosenLocalId)}"
                                         } else {
                                             Models.badgeLabel(chosenLocalId)
@@ -1962,23 +2040,33 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
 
     private fun buildBrain(providerOverride: Provider? = null): Brain {
         val s = _uiState.value.settings
-        return when (providerOverride ?: s.provider) {
-            Provider.GEMINI -> GeminiBrain(
-                apiKey = activeGeminiKey(s),
-                model = s.geminiModel,
-                tools = actions,
-                secondaryApiKey = "",
-            )
+        val targetProvider = providerOverride ?: s.provider
+        return when (targetProvider) {
+            Provider.GEMINI -> {
+                val key2 = if (s.freeOnly) "" else keys.get(Provider.GEMINI, 2)
+                val usingKey2 = key2.isNotBlank()
+                val activeKey = if (usingKey2) key2 else keys.get(Provider.GEMINI, 1)
+                GeminiBrain(
+                    apiKey = activeKey,
+                    model = s.geminiModel,
+                    tools = actions,
+                    secondaryApiKey = "",
+                    keyLabel = Models.geminiKeyLabel(activeKey, isKey2Paid = usingKey2, lang = s.lang),
+                    thinkingLevel = Models.effectiveThinkingLevel(Provider.GEMINI, s.geminiModel, s.thinkingLevel),
+                )
+            }
             Provider.OPENROUTER -> OpenAiCompatBrain(
                 provider = Provider.OPENROUTER,
                 apiKey = keys.get(Provider.OPENROUTER, 1),
                 model = s.openRouterModel,
                 tools = actions,
+                thinkingLevel = Models.effectiveThinkingLevel(Provider.OPENROUTER, s.openRouterModel, s.thinkingLevel),
             )
             else -> ClaudeBrain(
                 apiKey = keys.get(Provider.CLAUDE, 1),
                 model = s.claudeModel,
                 tools = actions,
+                thinkingLevel = Models.effectiveThinkingLevel(Provider.CLAUDE, s.claudeModel, s.thinkingLevel),
             )
         }
     }

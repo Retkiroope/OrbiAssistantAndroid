@@ -379,6 +379,7 @@ fun OrbiApp(
             onSelectModel = vm::pickModel,
             onToggleFreeOnly = vm::setFreeOnly,
             onFetchLiveModels = vm::fetchLiveProviderModels,
+            onSelectThinkingLevel = vm::setThinkingLevel,
             onOpenSettings = {
                 vm.refreshPlatformStatus()
                 if (isDesktopApp) {

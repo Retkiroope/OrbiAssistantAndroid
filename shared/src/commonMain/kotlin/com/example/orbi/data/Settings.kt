@@ -3,6 +3,7 @@ package com.example.orbi.data
 import com.example.orbi.core.Lang
 import com.example.orbi.core.Models
 import com.example.orbi.core.Provider
+import com.example.orbi.core.ThinkingLevel
 
 data class Settings(
     val provider: Provider = Provider.GEMINI,
@@ -11,6 +12,7 @@ data class Settings(
     val claudeModel: String = Models.default(Provider.CLAUDE),
     val localModel: String = Models.default(Provider.LOCAL),
     val orbiToolsModel: String = Models.default(Provider.ORBI_TOOLS),
+    val thinkingLevel: String = ThinkingLevel.AUTO.id,
     val localAiEnabled: Boolean = false,
     val localFirstRouter: Boolean = false,
     val localUseGpu: Boolean = false,

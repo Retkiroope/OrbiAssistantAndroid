@@ -149,13 +149,12 @@ internal fun LocalAiSettingsSection(
             Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
                 SettingsRowDivider()
 
-                val isOrbiToolsSmartActive = settings.provider == Provider.ORBI_TOOLS &&
-                    settings.orbiToolsModel == Models.ORBI_TOOLS_SMART_ID
+                val isOrbiToolsSmartActive = settings.orbiToolsModel == Models.ORBI_TOOLS_SMART_ID
                 SettingsToggleRow(
                     label = lang.t("Use OrbiTools Smart mode", "Käytä OrbiTools Smart -tilaa"),
                     hint = lang.t(
-                        "Powers OrbiTools with your Local AI so natural commands are translated into phone tools or answered offline.",
-                        "Tehostaa OrbiToolsin paikallisella AI:lla, jolloin luonnolliset komennot käännetään puhelintyökaluiksi tai vastataan offline-tilassa.",
+                        "Uses Local AI for OrbiTools and locally-routed commands (e.g. summarizing what's on your screen cleanly) without switching away from your active cloud model.",
+                        "Käyttää paikallista AI:ta OrbiToolsissa ja paikallisesti reititetyissä komennoissa (esim. tiivistää näytön sisällön selkeästi) vaihtamatta aktiivista pilvimallia.",
                     ),
                     checked = isOrbiToolsSmartActive,
                     testTag = "local_assist_orbitools_switch",
@@ -163,7 +162,6 @@ internal fun LocalAiSettingsSection(
                         onUpdateSettings(
                             if (enable) {
                                 settings.copy(
-                                    provider = Provider.ORBI_TOOLS,
                                     orbiToolsModel = Models.ORBI_TOOLS_SMART_ID,
                                     localAiEnabled = true,
                                 )

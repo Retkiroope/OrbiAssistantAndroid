@@ -23,6 +23,7 @@ class OrbiViewModel(private val app: Application) : AndroidViewModel(app), OrbiC
     override fun testGeminiKeyAndFetchModels(index: Int) = engine.testGeminiKeyAndFetchModels(index)
     override fun fetchLiveProviderModels(provider: Provider) = engine.fetchLiveProviderModels(provider)
     override fun setFreeOnly(freeOnly: Boolean) = engine.setFreeOnly(freeOnly)
+    override fun setThinkingLevel(level: String) = engine.setThinkingLevel(level)
     override fun pickModel(provider: Provider, modelId: String) = engine.pickModel(provider, modelId)
     override fun setLocalAiEnabled(enabled: Boolean) = engine.setLocalAiEnabled(enabled)
     override fun downloadLocalModel(modelId: String) = engine.downloadLocalModel(modelId)

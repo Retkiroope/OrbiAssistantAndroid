@@ -15,6 +15,7 @@ interface OrbiController {
     fun testGeminiKeyAndFetchModels(index: Int = 0)
     fun fetchLiveProviderModels(provider: Provider)
     fun setFreeOnly(freeOnly: Boolean)
+    fun setThinkingLevel(level: String)
     fun pickModel(provider: Provider, modelId: String)
 
     fun setLocalAiEnabled(enabled: Boolean)

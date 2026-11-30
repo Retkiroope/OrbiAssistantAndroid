@@ -75,6 +75,7 @@ class LocalLlmManager(private val appContext: Context) {
     @Volatile private var activeDownloadCall: Call? = null
 
     private val downloadClient = OkHttpClient.Builder()
+        .dns(com.example.orbi.core.ResilientDns)
         .connectTimeout(30, TimeUnit.SECONDS)
         .readTimeout(120, TimeUnit.SECONDS)
         .followRedirects(true)
@@ -726,6 +727,103 @@ class LocalLlmManager(private val appContext: Context) {
         }
     }
 
+    /**
+     * Single-pass on-device summarization for verbose instant tool outputs (such as `read_screen`)
+     * when OrbiTools Smart mode is enabled. Runs fast without any multi-round tool-calling loop.
+     */
+    suspend fun summarizeToolOutput(
+        userPrompt: String,
+        toolName: String,
+        rawToolOutput: String,
+        lang: Lang,
+        modelId: String,
+        useGpu: Boolean,
+        autoUnloadMinutes: Int,
+        onStep: (String) -> Unit,
+        onStreamText: (String) -> Unit = {},
+        onStreamThinking: (String) -> Unit = {},
+    ): Reply = withContext(lmDispatcher) {
+        idleUnloadJob?.cancel()
+        idleUnloadJob = null
+
+        engineMutex.withLock {
+            val eng = ensureLoadedLocked(modelId, useGpu, lang, onStep)
+            val langName = if (lang == Lang.FI) "Finnish" else "English"
+            val sys = "You are OrbiTools Smart, a concise on-device Android assistant. " +
+                "Always reply in plain, natural $langName. " +
+                "Summarize the tool output directly to answer the user's question in 1–4 short sentences " +
+                "(or a few crisp bullets if helpful). Do NOT dump every raw UI button or label."
+            val conv = eng.createConversation(
+                ConversationConfig(
+                    systemInstruction = Contents.of(sys),
+                    samplerConfig = SamplerConfig(
+                        topK = 24,
+                        topP = 0.9,
+                        temperature = 0.25,
+                    ),
+                )
+            )
+            activeConversation = conv
+            busyGenerating = true
+            _state.update { it.copy(isGenerating = true) }
+
+            val trimmedOutput = rawToolOutput.take(3500)
+            val input = "User asked: \"$userPrompt\"\nTool ($toolName) output:\n$trimmedOutput\n\n" +
+                "Give a clear, concise summary in $langName answering what is on screen."
+
+            val rawBuilder = StringBuilder()
+            try {
+                onStep(
+                    lang.t(
+                        "Summarizing screen with OrbiTools Smart…",
+                        "Tiivistetään näyttöä (OrbiTools Smart)…",
+                    )
+                )
+                val tracker = com.example.orbi.core.StreamProgressTracker(
+                    Ask(
+                        history = emptyList(),
+                        text = userPrompt,
+                        spoken = false,
+                        lang = lang,
+                        notes = emptyList(),
+                        onStep = onStep,
+                        onStreamText = onStreamText,
+                        onStreamThinking = onStreamThinking,
+                    ),
+                    Models.shortLabel(modelId),
+                )
+                conv.sendMessageAsync(input).collect { chunk ->
+                    val piece = chunk.toString()
+                    rawBuilder.append(piece)
+                    tracker.onTextDelta(piece)
+                }
+                tracker.flushFinalPreview()
+            } catch (e: CancellationException) {
+                runCatching { conv.cancelProcess() }
+                throw e
+            } finally {
+                busyGenerating = false
+                _state.update { it.copy(isGenerating = false) }
+                activeConversation = null
+                runCatching { conv.close() }
+                scheduleIdleUnload(autoUnloadMinutes)
+            }
+
+            val raw = rawBuilder.toString().trim()
+            val (thought, cleaned) = extractThinkBlock(raw)
+            val finalText = cleaned.replace(TOOL_MARKER_REGEX, "").trim().ifBlank { rawToolOutput }
+            Reply(
+                text = finalText,
+                model = modelId,
+                thinking = thought,
+                usage = TokenUsage(
+                    inputTokens = (sys.length + input.length) / 4,
+                    outputTokens = finalText.length / 4,
+                ),
+            )
+        }
+    }
+
     private fun buildLocalSystemPrompt(
         ask: Ask,
         allowCloudEscalation: Boolean = false,
@@ -804,14 +902,28 @@ class LocalLlmManager(private val appContext: Context) {
     }
 
     private fun parseToolCalls(text: String): List<Pair<String, JSONObject>> {
-        val validNames = PhoneTools.ALL.map { it.name }.toSet()
+        val toolMap = PhoneTools.ALL.associateBy { it.name }
         val results = mutableListOf<Pair<String, JSONObject>>()
         TOOL_MARKER_REGEX.findAll(text).forEach { m ->
-            val name = m.groupValues[1].trim()
+            val name = m.groupValues[1].trim().lowercase().replace('-', '_')
             val rawJson = m.groupValues[2].trim().ifEmpty { "{}" }
-            if (name in validNames) {
+            if (name in toolMap) {
                 val obj = runCatching { JSONObject(rawJson) }.getOrElse { JSONObject() }
                 results.add(name to obj)
+            }
+        }
+        if (results.isEmpty()) {
+            // Recover when a compact local model emits a bare tool name like "read-screen" or "`read_screen()`"
+            val bare = text.trim()
+                .trim('`', '"', '\'', ' ', '.')
+                .removeSuffix("()")
+                .removeSuffix("{}")
+                .trim()
+                .lowercase()
+                .replace('-', '_')
+            val spec = toolMap[bare]
+            if (spec != null && spec.params.none { it.required }) {
+                results.add(spec.name to JSONObject())
             }
         }
         return results
@@ -828,7 +940,7 @@ class LocalLlmManager(private val appContext: Context) {
         private const val MAX_LOCAL_TOOL_ROUNDS = 3
         const val ESCALATE_MARKER = "[[ESCALATE_CLOUD]]"
         private val THINK_TAG_REGEX = Regex("<think>([\\s\\S]*?)</think>", RegexOption.IGNORE_CASE)
-        private val TOOL_MARKER_REGEX = Regex("\\[\\[TOOL:([a-z0-9_]+)\\|(\\{[^\\n]*\\})\\]\\]", RegexOption.IGNORE_CASE)
+        private val TOOL_MARKER_REGEX = Regex("\\[\\[TOOL:([a-z0-9_-]+)\\|(\\{[^\\n]*\\})\\]\\]", RegexOption.IGNORE_CASE)
         private val CLOUD_INTENT_REGEX = Regex(
             "(```|\\b(?:create|make|build|generate|write|draft|design|code|program|script|game|snake|app|website|webpage|html|css|javascript|typescript|python|kotlin|java|rust|sql|json|csv|file|document|pdf|story|essay|poem|email|letter|recipe|workout|plan|explain|describe|analyze|analyse|compare|summarize|summarise|translate|debug|fix|refactor|improve|optimize|review|solve|recommend|suggest|difference|weather|news|price|stock|score|why|how does|how do|what is|who is|where is|tee|luo|rakenna|kirjoita|koodaa|ohjelmoi|peli|sovellus|verkkosivu|tiedosto|tarina|essee|sähköposti|resepti|suunnittele|selitä|vertaile|tiivistä|käännä|korjaa|ratkaise|suosittele|sää|uutiset|hinta|miksi|miten|mikä on|kuka on|missä on)\\b)",
             RegexOption.IGNORE_CASE,

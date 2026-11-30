@@ -15,7 +15,9 @@ class OpenAiCompatBrain(
     override val model: String,
     private val tools: ToolRunner,
     private val endpoint: String = defaultEndpoint(provider),
+    private val thinkingLevel: ThinkingLevel = ThinkingLevel.AUTO,
     private val http: HttpPost = OkHttpPost,
+    private val streamHttp: ((url: String, headers: Map<String, String>, body: String, onLine: (String) -> Unit) -> Pair<Int, String>)? = null,
     private val sleep: (Long) -> Unit = { Thread.sleep(it) },
 ) : Brain {
 
@@ -143,11 +145,14 @@ class OpenAiCompatBrain(
         }
 
         var includeTools = true
+        val effectiveThinking = Models.effectiveThinkingLevel(provider, model, thinkingLevel.id)
+        var includeReasoning = effectiveThinking != ThinkingLevel.AUTO
         var usedModel = model
         val collectedThinking = mutableListOf<String>()
 
         val modelShort = Models.shortLabel(model)
         val streamTracker = StreamProgressTracker(ask, modelShort)
+        val activeStreamFn = streamHttp ?: if (http === OkHttpPost) OkHttpPost::postStream else null
 
         repeat(Brain.MAX_ROUNDS) { round ->
             ask.onStep(
@@ -157,17 +162,33 @@ class OpenAiCompatBrain(
                     ask.lang.t("Processing tool results…", "Käsitellään työkalujen tuloksia…")
                 }
             )
-            val json = if (http === OkHttpPost) {
-                postStreamWithRetry(headers, messages, includeTools, ask, streamTracker) { retryWithoutTools ->
-                    includeTools = !retryWithoutTools
-                }
+            val json = if (activeStreamFn != null) {
+                postStreamWithRetry(
+                    headers = headers,
+                    messages = messages,
+                    initialIncludeTools = includeTools,
+                    initialIncludeReasoning = includeReasoning,
+                    effectiveThinking = effectiveThinking,
+                    ask = ask,
+                    tracker = streamTracker,
+                    streamFn = activeStreamFn,
+                    onToolsUnsupported = { retryWithoutTools -> includeTools = !retryWithoutTools },
+                    onReasoningUnsupported = { includeReasoning = false },
+                )
             } else {
-                postWithRetry(headers, messages, includeTools, ask) { retryWithoutTools ->
-                    includeTools = !retryWithoutTools
-                }
+                postWithRetry(
+                    headers = headers,
+                    messages = messages,
+                    initialIncludeTools = includeTools,
+                    initialIncludeReasoning = includeReasoning,
+                    effectiveThinking = effectiveThinking,
+                    ask = ask,
+                    onToolsUnsupported = { retryWithoutTools -> includeTools = !retryWithoutTools },
+                    onReasoningUnsupported = { includeReasoning = false },
+                )
             }
 
-            json.optString("model").takeIf { it.isNotBlank() }?.let { usedModel = it }
+            json.cleanOptString("model").takeIf { it.isNotBlank() }?.let { usedModel = it }
             val choices = json.optJSONArray("choices")
             if (choices == null || choices.length() == 0) {
                 throw BrainError(
@@ -179,14 +200,17 @@ class OpenAiCompatBrain(
             }
             val msg = choices.getJSONObject(0).optJSONObject("message") ?: JSONObject()
 
-            val reasoning = msg.optString("reasoning").ifBlank { msg.optString("reasoning_content") }.trim()
+            val reasoning = extractReasoningText(msg).trim()
             if (reasoning.isNotEmpty()) collectedThinking.add(reasoning)
+
+            val rawContent = msg.cleanOptString("content")
+            val (inlineThink, cleanedContent) = extractInlineThinkBlocks(rawContent)
+            if (inlineThink.isNotEmpty()) collectedThinking.add(inlineThink)
 
             val toolCalls = msg.optJSONArray("tool_calls")
             if (toolCalls == null || toolCalls.length() == 0) {
-                val content = msg.optString("content").trim()
                 return Reply(
-                    text = content,
+                    text = cleanedContent.trim(),
                     model = usedModel,
                     thinking = collectedThinking.joinToString("\n\n").ifBlank { null },
                 )
@@ -219,20 +243,34 @@ class OpenAiCompatBrain(
         )
     }
 
+    private fun buildReasoningPayload(level: ThinkingLevel): JSONObject? = when (level) {
+        ThinkingLevel.AUTO -> null
+        ThinkingLevel.OFF -> JSONObject().put("enabled", false)
+        ThinkingLevel.MINIMAL, ThinkingLevel.LOW -> JSONObject().put("effort", "low")
+        ThinkingLevel.MEDIUM -> JSONObject().put("effort", "medium")
+        ThinkingLevel.HIGH -> JSONObject().put("effort", "high")
+    }
+
     private fun postStreamWithRetry(
         headers: Map<String, String>,
         messages: JSONArray,
         initialIncludeTools: Boolean,
+        initialIncludeReasoning: Boolean,
+        effectiveThinking: ThinkingLevel,
         ask: Ask,
         tracker: StreamProgressTracker,
+        streamFn: (url: String, headers: Map<String, String>, body: String, onLine: (String) -> Unit) -> Pair<Int, String>,
         onToolsUnsupported: (Boolean) -> Unit,
+        onReasoningUnsupported: () -> Unit,
     ): JSONObject {
         val lang = ask.lang
         val maxRetries = RETRY_WAITS_SEC.size
         var useTools = initialIncludeTools
+        var useReasoning = initialIncludeReasoning
         var lastErr = ""
+        var attempt = 0
 
-        for (attempt in 0..maxRetries) {
+        while (attempt <= maxRetries) {
             val payload = JSONObject().apply {
                 put("model", model)
                 put("messages", messages)
@@ -241,58 +279,70 @@ class OpenAiCompatBrain(
                     put("tools", toolDefinitions())
                     put("tool_choice", "auto")
                 }
+                if (useReasoning) {
+                    buildReasoningPayload(effectiveThinking)?.let { put("reasoning", it) }
+                }
             }.toString()
 
             var respModel = model
             val contentBuf = StringBuilder()
             val reasonBuf = StringBuilder()
+            val inlineSplitter = InlineThinkStreamSplitter(
+                onThinking = { chunk ->
+                    reasonBuf.append(chunk)
+                    tracker.onThinkingDelta(chunk)
+                },
+                onText = { chunk ->
+                    contentBuf.append(chunk)
+                    tracker.onTextDelta(chunk)
+                },
+            )
             val tcIds = mutableMapOf<Int, String>()
             val tcNames = mutableMapOf<Int, String>()
             val tcArgs = mutableMapOf<Int, StringBuilder>()
             var streamErr: String? = null
 
             val (code, errBody) = try {
-                OkHttpPost.postStream(
+                streamFn(
                     endpoint,
                     headers + ("Accept" to "text/event-stream"),
                     payload,
                 ) { rawLine ->
                     val line = rawLine.trim()
-                    if (!line.startsWith("data:")) return@postStream
+                    if (!line.startsWith("data:")) return@streamFn
                     val data = line.removePrefix("data:").trim()
-                    if (data.isEmpty() || data == "[DONE]") return@postStream
-                    val evt = runCatching { JSONObject(data) }.getOrNull() ?: return@postStream
-                    evt.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() }?.let {
+                    if (data.isEmpty() || data == "[DONE]") return@streamFn
+                    val evt = runCatching { JSONObject(data) }.getOrNull() ?: return@streamFn
+                    evt.optJSONObject("error")?.cleanOptString("message")?.takeIf { it.isNotBlank() }?.let {
                         streamErr = it
-                        return@postStream
+                        return@streamFn
                     }
-                    evt.optString("model").takeIf { it.isNotBlank() }?.let { respModel = it }
+                    evt.cleanOptString("model").takeIf { it.isNotBlank() }?.let { respModel = it }
                     val delta = evt.optJSONArray("choices")?.optJSONObject(0)?.optJSONObject("delta")
-                        ?: return@postStream
-                    val rChunk = delta.optString("reasoning").ifEmpty { delta.optString("reasoning_content") }
-                    if (rChunk.isNotEmpty() && rChunk != "null") {
+                        ?: return@streamFn
+                    val rChunk = extractReasoningText(delta, isStreamingDelta = true)
+                    if (rChunk.isNotEmpty()) {
                         reasonBuf.append(rChunk)
                         tracker.onThinkingDelta(rChunk)
                     }
-                    val cChunk = if (delta.isNull("content")) "" else delta.optString("content")
+                    val cChunk = delta.cleanOptString("content")
                     if (cChunk.isNotEmpty()) {
-                        contentBuf.append(cChunk)
-                        tracker.onTextDelta(cChunk)
+                        inlineSplitter.feed(cChunk)
                     }
                     val tcArr = delta.optJSONArray("tool_calls")
                     if (tcArr != null) {
                         for (i in 0 until tcArr.length()) {
                             val tc = tcArr.optJSONObject(i) ?: continue
                             val idx = tc.optInt("index", i)
-                            tc.optString("id").takeIf { it.isNotBlank() }?.let { tcIds[idx] = it }
+                            tc.cleanOptString("id").takeIf { it.isNotBlank() }?.let { tcIds[idx] = it }
                             val fn = tc.optJSONObject("function")
-                            fn?.optString("name")?.takeIf { it.isNotBlank() }?.let { fnName ->
+                            fn?.cleanOptString("name")?.takeIf { it.isNotBlank() }?.let { fnName ->
                                 if (tcNames[idx] == null) {
                                     ask.onStep(PhoneTools.step(fnName, lang))
                                 }
                                 tcNames[idx] = fnName
                             }
-                            fn?.optString("arguments")?.takeIf { it.isNotEmpty() }?.let { argPart ->
+                            fn?.cleanOptString("arguments")?.takeIf { it.isNotEmpty() }?.let { argPart ->
                                 tcArgs.getOrPut(idx) { StringBuilder() }.append(argPart)
                             }
                         }
@@ -308,6 +358,7 @@ class OpenAiCompatBrain(
             }
 
             if (code in 200..299 && streamErr == null) {
+                inlineSplitter.finish()
                 tracker.flushFinalPreview()
                 val msgObj = JSONObject().apply {
                     put("role", "assistant")
@@ -342,12 +393,17 @@ class OpenAiCompatBrain(
 
             val rawBody = streamErr ?: errBody
             val json = runCatching { JSONObject(rawBody) }.getOrNull()
-            val errMsg = json?.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() } ?: streamErr ?: "HTTP $code"
+            val errMsg = json?.optJSONObject("error")?.cleanOptString("message")?.takeIf { it.isNotBlank() } ?: streamErr ?: "HTTP $code"
             if (useTools && (code == 400 || code == 404) &&
                 (errMsg.contains("tool", ignoreCase = true) || errMsg.contains("function", ignoreCase = true))
             ) {
                 useTools = false
                 onToolsUnsupported(true)
+                continue
+            }
+            if (useReasoning && code == 400) {
+                useReasoning = false
+                onReasoningUnsupported()
                 continue
             }
 
@@ -382,6 +438,7 @@ class OpenAiCompatBrain(
                     )
                     sleep(1000L)
                 }
+                attempt++
                 continue
             }
             break
@@ -393,21 +450,29 @@ class OpenAiCompatBrain(
         headers: Map<String, String>,
         messages: JSONArray,
         initialIncludeTools: Boolean,
+        initialIncludeReasoning: Boolean,
+        effectiveThinking: ThinkingLevel,
         ask: Ask,
         onToolsUnsupported: (Boolean) -> Unit,
+        onReasoningUnsupported: () -> Unit,
     ): JSONObject {
         val lang = ask.lang
         val maxRetries = RETRY_WAITS_SEC.size
         var useTools = initialIncludeTools
+        var useReasoning = initialIncludeReasoning
         var lastErr = ""
+        var attempt = 0
 
-        for (attempt in 0..maxRetries) {
+        while (attempt <= maxRetries) {
             val payload = JSONObject().apply {
                 put("model", model)
                 put("messages", messages)
                 if (useTools) {
                     put("tools", toolDefinitions())
                     put("tool_choice", "auto")
+                }
+                if (useReasoning) {
+                    buildReasoningPayload(effectiveThinking)?.let { put("reasoning", it) }
                 }
             }.toString()
 
@@ -425,7 +490,7 @@ class OpenAiCompatBrain(
             val json = runCatching { JSONObject(rawBody) }.getOrNull()
             if (code in 200..299 && json != null) return json
 
-            val errMsg = json?.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() } ?: "HTTP $code"
+            val errMsg = json?.optJSONObject("error")?.cleanOptString("message")?.takeIf { it.isNotBlank() } ?: "HTTP $code"
 
             // If a specific free model rejects tools (400/404), retry seamlessly as plain chat
             if (useTools && (code == 400 || code == 404) &&
@@ -433,6 +498,11 @@ class OpenAiCompatBrain(
             ) {
                 useTools = false
                 onToolsUnsupported(true)
+                continue
+            }
+            if (useReasoning && code == 400) {
+                useReasoning = false
+                onReasoningUnsupported()
                 continue
             }
 
@@ -467,6 +537,7 @@ class OpenAiCompatBrain(
                     )
                     sleep(1000L)
                 }
+                attempt++
                 continue
             }
             break
@@ -477,6 +548,56 @@ class OpenAiCompatBrain(
     companion object {
         val RETRY_WAITS_SEC = listOf(2, 5, 10)
         val RETRYABLE_CODES = setOf(429, 500, 502, 503)
+
+        private val INLINE_THINK_REGEX = Regex("<think>(.*?)</think>", setOf(RegexOption.DOT_MATCHES_ALL, RegexOption.IGNORE_CASE))
+
+        internal fun JSONObject.cleanOptString(key: String): String {
+            if (!has(key) || isNull(key)) return ""
+            val v = optString(key, "")
+            return if (v == "null") "" else v
+        }
+
+        internal fun extractReasoningText(obj: JSONObject, isStreamingDelta: Boolean = false): String {
+            val direct = obj.cleanOptString("reasoning")
+                .ifEmpty { obj.cleanOptString("reasoning_content") }
+                .ifEmpty { obj.cleanOptString("thought") }
+            if (direct.isNotEmpty()) return direct
+
+            val details = obj.optJSONArray("reasoning_details") ?: return ""
+            val sb = StringBuilder()
+            for (i in 0 until details.length()) {
+                val item = details.optJSONObject(i) ?: continue
+                val piece = item.cleanOptString("text")
+                    .ifEmpty { item.cleanOptString("summary") }
+                    .ifEmpty { item.cleanOptString("reasoning") }
+                if (piece.isNotEmpty()) {
+                    if (!isStreamingDelta && sb.isNotEmpty() && !sb.last().isWhitespace() && !piece.first().isWhitespace()) {
+                        sb.append('\n')
+                    }
+                    sb.append(piece)
+                }
+            }
+            return sb.toString()
+        }
+
+        internal fun extractInlineThinkBlocks(raw: String): Pair<String, String> {
+            if (!raw.contains("<think>", ignoreCase = true)) return "" to raw
+            val thoughts = mutableListOf<String>()
+            val cleaned = INLINE_THINK_REGEX.replace(raw) { m ->
+                val body = m.groupValues[1].trim()
+                if (body.isNotEmpty()) thoughts.add(body)
+                ""
+            }
+            // Handle an unclosed trailing <think> block if stream ended early
+            val openIdx = cleaned.indexOf("<think>", ignoreCase = true)
+            return if (openIdx >= 0) {
+                val tailThought = cleaned.substring(openIdx + 7).trim()
+                if (tailThought.isNotEmpty()) thoughts.add(tailThought)
+                thoughts.joinToString("\n\n") to cleaned.substring(0, openIdx)
+            } else {
+                thoughts.joinToString("\n\n") to cleaned
+            }
+        }
 
         fun defaultEndpoint(provider: Provider): String = "https://openrouter.ai/api/v1/chat/completions"
 
@@ -592,5 +713,89 @@ class OpenAiCompatBrain(
                 )
             }
         }
+    }
+}
+
+internal class InlineThinkStreamSplitter(
+    private val onThinking: (String) -> Unit,
+    private val onText: (String) -> Unit,
+) {
+    private var inThink = false
+    private val pending = StringBuilder()
+
+    fun feed(chunk: String) {
+        if (chunk.isEmpty()) return
+        pending.append(chunk)
+        drain(finalFlush = false)
+    }
+
+    fun finish() {
+        drain(finalFlush = true)
+    }
+
+    private fun drain(finalFlush: Boolean) {
+        while (pending.isNotEmpty()) {
+            val buf = pending.toString()
+            if (!inThink) {
+                val idx = buf.indexOf(OPEN_TAG, ignoreCase = true)
+                if (idx >= 0) {
+                    if (idx > 0) onText(buf.substring(0, idx))
+                    pending.delete(0, idx + OPEN_TAG.length)
+                    if (pending.startsWith("\r\n")) pending.delete(0, 2)
+                    else if (pending.startsWith("\n")) pending.delete(0, 1)
+                    inThink = true
+                    continue
+                }
+                if (finalFlush) {
+                    onText(buf)
+                    pending.setLength(0)
+                    return
+                }
+                val hold = partialSuffixLength(buf, OPEN_TAG)
+                val emitLen = buf.length - hold
+                if (emitLen > 0) {
+                    onText(buf.substring(0, emitLen))
+                    pending.delete(0, emitLen)
+                }
+                return
+            } else {
+                val idx = buf.indexOf(CLOSE_TAG, ignoreCase = true)
+                if (idx >= 0) {
+                    if (idx > 0) onThinking(buf.substring(0, idx))
+                    pending.delete(0, idx + CLOSE_TAG.length)
+                    if (pending.startsWith("\r\n")) pending.delete(0, 2)
+                    else if (pending.startsWith("\n")) pending.delete(0, 1)
+                    inThink = false
+                    continue
+                }
+                if (finalFlush) {
+                    onThinking(buf)
+                    pending.setLength(0)
+                    return
+                }
+                val hold = partialSuffixLength(buf, CLOSE_TAG)
+                val emitLen = buf.length - hold
+                if (emitLen > 0) {
+                    onThinking(buf.substring(0, emitLen))
+                    pending.delete(0, emitLen)
+                }
+                return
+            }
+        }
+    }
+
+    private fun partialSuffixLength(text: String, tag: String): Int {
+        val maxCheck = minOf(text.length, tag.length - 1)
+        for (len in maxCheck downTo 1) {
+            if (text.regionMatches(text.length - len, tag, 0, len, ignoreCase = true)) {
+                return len
+            }
+        }
+        return 0
+    }
+
+    private companion object {
+        const val OPEN_TAG = "<think>"
+        const val CLOSE_TAG = "</think>"
     }
 }

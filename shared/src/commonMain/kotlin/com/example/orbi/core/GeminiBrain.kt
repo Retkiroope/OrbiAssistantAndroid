@@ -13,7 +13,10 @@ class GeminiBrain(
     override val model: String,
     private val tools: ToolRunner,
     private val secondaryApiKey: String = "",
+    private val keyLabel: String = "",
+    private val thinkingLevel: ThinkingLevel = ThinkingLevel.AUTO,
     private val http: HttpPost = OkHttpPost,
+    private val streamHttp: ((url: String, headers: Map<String, String>, body: String, onLine: (String) -> Unit) -> Pair<Int, String>)? = null,
     private val sleep: (Long) -> Unit = { Thread.sleep(it) },
 ) : Brain {
     override val provider: Provider = Provider.GEMINI
@@ -111,20 +114,44 @@ class GeminiBrain(
         var totalCachedTokens = 0
 
         val modelShort = Models.shortLabel(model)
+        val connectTarget = if (keyLabel.isNotBlank()) "$modelShort ($keyLabel)" else modelShort
         val streamTracker = StreamProgressTracker(ask, modelShort)
+        val effectiveThinking = Models.effectiveThinkingLevel(Provider.GEMINI, model, thinkingLevel.id)
+        var allowThinking = !isGemma && effectiveThinking != ThinkingLevel.AUTO
+        val activeStreamFn = streamHttp ?: if (http === OkHttpPost) OkHttpPost::postStream else null
 
         repeat(Brain.MAX_ROUNDS) { round ->
             ask.onStep(
                 if (round == 0) {
-                    ask.lang.t("Connecting to $modelShort…", "Yhdistetään: $modelShort…")
+                    ask.lang.t("Connecting to $connectTarget…", "Yhdistetään: $connectTarget…")
                 } else {
                     ask.lang.t("Processing tool results…", "Käsitellään työkalujen tuloksia…")
                 }
             )
-            val data = if (http === OkHttpPost) {
-                postStream(system, contents, model, activeKeys, ask, streamTracker)
+            val data = if (activeStreamFn != null) {
+                postStream(
+                    system = system,
+                    contents = contents,
+                    targetModel = model,
+                    keys = activeKeys,
+                    ask = ask,
+                    tracker = streamTracker,
+                    streamFn = activeStreamFn,
+                    initialIncludeThinking = allowThinking,
+                    effectiveThinking = effectiveThinking,
+                    onThinkingRejected = { allowThinking = false },
+                )
             } else {
-                post(system, contents, model, activeKeys, ask)
+                post(
+                    system = system,
+                    contents = contents,
+                    targetModel = model,
+                    keys = activeKeys,
+                    ask = ask,
+                    initialIncludeThinking = allowThinking,
+                    effectiveThinking = effectiveThinking,
+                    onThinkingRejected = { allowThinking = false },
+                )
             }
 
             data.optJSONObject("usageMetadata")?.let { u ->
@@ -216,6 +243,34 @@ class GeminiBrain(
         )
     }
 
+    private fun buildRequestBody(
+        system: String,
+        contents: JSONArray,
+        isGemma: Boolean,
+        includeThinking: Boolean,
+        effectiveThinking: ThinkingLevel,
+    ): String = JSONObject().apply {
+        if (!isGemma) {
+            put(
+                "systemInstruction",
+                JSONObject().apply {
+                    put("parts", JSONArray().put(JSONObject().put("text", system)))
+                }
+            )
+            put("tools", declarations())
+            if (includeThinking && effectiveThinking != ThinkingLevel.AUTO) {
+                val thinkingCfg = when (effectiveThinking) {
+                    ThinkingLevel.OFF -> JSONObject().put("thinkingBudget", 0)
+                    else -> JSONObject()
+                        .put("thinkingLevel", effectiveThinking.name)
+                        .put("includeThoughts", true)
+                }
+                put("generationConfig", JSONObject().put("thinkingConfig", thinkingCfg))
+            }
+        }
+        put("contents", contents)
+    }.toString()
+
     private fun postStream(
         system: String,
         contents: JSONArray,
@@ -223,37 +278,33 @@ class GeminiBrain(
         keys: List<String>,
         ask: Ask,
         tracker: StreamProgressTracker,
+        streamFn: (url: String, headers: Map<String, String>, body: String, onLine: (String) -> Unit) -> Pair<Int, String>,
+        initialIncludeThinking: Boolean,
+        effectiveThinking: ThinkingLevel,
+        onThinkingRejected: () -> Unit,
     ): JSONObject {
         val lang = ask.lang
         var lastErr = ""
         val isGemma = targetModel.lowercase().startsWith("gemma-")
-        val body = JSONObject().apply {
-            if (!isGemma) {
-                put(
-                    "systemInstruction",
-                    JSONObject().apply {
-                        put("parts", JSONArray().put(JSONObject().put("text", system)))
-                    }
-                )
-                put("tools", declarations())
-            }
-            put("contents", contents)
-        }.toString()
+        var useThinking = initialIncludeThinking
 
         for ((keyIndex, k) in keys.withIndex()) {
             var code = 0
             val maxRetries = RETRY_WAITS_SEC.size
+            var attempt = 0
 
-            for (attempt in 0..maxRetries) {
+            while (attempt <= maxRetries) {
+                val body = buildRequestBody(system, contents, isGemma, useThinking, effectiveThinking)
                 val textBuf = StringBuilder()
                 val thoughtBuf = StringBuilder()
                 val functionCallParts = mutableListOf<JSONObject>()
                 var latestUsage: JSONObject? = null
                 var latestModelVersion: String? = null
                 var latestPromptFeedback: JSONObject? = null
+                var streamApiErr: String? = null
 
                 val (respCode, errText) = try {
-                    OkHttpPost.postStream(
+                    streamFn(
                         STREAM_API.format(targetModel),
                         mapOf(
                             "Content-Type" to "application/json",
@@ -263,15 +314,19 @@ class GeminiBrain(
                         body,
                     ) { rawLine ->
                         val line = rawLine.trim()
-                        if (!line.startsWith("data:")) return@postStream
+                        if (!line.startsWith("data:")) return@streamFn
                         val payload = line.removePrefix("data:").trim()
-                        if (payload.isEmpty() || payload == "[DONE]") return@postStream
-                        val chunk = runCatching { JSONObject(payload) }.getOrNull() ?: return@postStream
+                        if (payload.isEmpty() || payload == "[DONE]") return@streamFn
+                        val chunk = runCatching { JSONObject(payload) }.getOrNull() ?: return@streamFn
+                        if (chunk.has("error")) {
+                            streamApiErr = extractApiError(payload, 500)
+                            return@streamFn
+                        }
                         chunk.optJSONObject("usageMetadata")?.let { latestUsage = it }
                         chunk.optString("modelVersion").takeIf { it.isNotBlank() }?.let { latestModelVersion = it }
                         chunk.optJSONObject("promptFeedback")?.let { latestPromptFeedback = it }
-                        val cand = chunk.optJSONArray("candidates")?.optJSONObject(0) ?: return@postStream
-                        val parts = cand.optJSONObject("content")?.optJSONArray("parts") ?: return@postStream
+                        val cand = chunk.optJSONArray("candidates")?.optJSONObject(0) ?: return@streamFn
+                        val parts = cand.optJSONObject("content")?.optJSONArray("parts") ?: return@streamFn
                         for (i in 0 until parts.length()) {
                             val p = parts.optJSONObject(i) ?: continue
                             when {
@@ -302,14 +357,14 @@ class GeminiBrain(
                 } catch (e: Exception) {
                     throw BrainError(
                         lang.t(
-                            "Network error contacting Google API: ${e.message}",
-                            "Verkkovirhe Google API -yhteydessä: ${e.message}",
+                            "Network error contacting Google API ($targetModel): ${e.message}",
+                            "Verkkovirhe Google API -yhteydessä ($targetModel): ${e.message}",
                         )
                     )
                 }
                 code = respCode
 
-                if (code in 200..299) {
+                if (code in 200..299 && (streamApiErr == null || textBuf.isNotEmpty() || functionCallParts.isNotEmpty())) {
                     tracker.flushFinalPreview()
                     val mergedParts = JSONArray()
                     if (thoughtBuf.isNotEmpty()) {
@@ -343,8 +398,52 @@ class GeminiBrain(
                     }
                 }
 
-                val json = runCatching { JSONObject(errText) }.getOrNull()
-                val errMsg = json?.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() } ?: "HTTP $code"
+                if (code in 200..299 && streamApiErr != null) {
+                    code = 500
+                }
+
+                // Automatic HTTP 400 retry without thinkingConfig if an endpoint rejects it
+                val initialErrMsg = streamApiErr ?: extractApiError(errText, code)
+                if (code == 400 && useThinking && !initialErrMsg.contains("API key", ignoreCase = true)) {
+                    useThinking = false
+                    onThinkingRejected()
+                    continue
+                }
+
+                // Automatic fallback to non-streaming :generateContent on HTTP 500 or 503 before retrying
+                var effectiveErrRaw = errText
+                if (code in BUSY_CODES) {
+                    ask.onStep(
+                        lang.t(
+                            "Stream busy ($code) — falling back to non-streaming $targetModel…",
+                            "Striimi ruuhkainen ($code) — kokeillaan suoraa pyyntöä ($targetModel)…",
+                        )
+                    )
+                    val fallbackResp = runCatching {
+                        http.post(
+                            API.format(targetModel),
+                            mapOf("Content-Type" to "application/json", "x-goog-api-key" to k),
+                            body,
+                        )
+                    }.getOrNull()
+
+                    if (fallbackResp != null) {
+                        val (fbCode, fbText) = fallbackResp
+                        val fbJson = runCatching { JSONObject(fbText) }.getOrNull()
+                        if (fbCode in 200..299 && fbJson != null) {
+                            return fbJson
+                        }
+                        if (fbCode == 400 && useThinking && !extractApiError(fbText, fbCode).contains("API key", ignoreCase = true)) {
+                            useThinking = false
+                            onThinkingRejected()
+                            continue
+                        }
+                        code = fbCode
+                        if (fbText.isNotBlank()) effectiveErrRaw = fbText
+                    }
+                }
+
+                val errMsg = streamApiErr?.takeIf { effectiveErrRaw == errText } ?: extractApiError(effectiveErrRaw, code)
                 lastErr = formatError(code, targetModel, errMsg, lang)
 
                 if (code == 429 && keyIndex < keys.lastIndex) {
@@ -357,7 +456,7 @@ class GeminiBrain(
                     break
                 }
                 if (code in RETRYABLE_CODES && attempt < maxRetries) {
-                    val hintedSec = parseRetryDelaySeconds(errText)
+                    val hintedSec = parseRetryDelaySeconds(effectiveErrRaw)
                     val waitSec = (hintedSec ?: RETRY_WAITS_SEC[attempt]).coerceIn(1, 20)
                     for (remaining in waitSec downTo 1) {
                         ask.onStep(
@@ -368,6 +467,7 @@ class GeminiBrain(
                         )
                         sleep(1000L)
                     }
+                    attempt++
                     continue
                 }
                 break
@@ -383,30 +483,24 @@ class GeminiBrain(
         targetModel: String,
         keys: List<String>,
         ask: Ask,
+        initialIncludeThinking: Boolean,
+        effectiveThinking: ThinkingLevel,
+        onThinkingRejected: () -> Unit,
     ): JSONObject {
         val lang = ask.lang
         var lastErr = ""
         val isGemma = targetModel.lowercase().startsWith("gemma-")
-        val body = JSONObject().apply {
-            if (!isGemma) {
-                put(
-                    "systemInstruction",
-                    JSONObject().apply {
-                        put("parts", JSONArray().put(JSONObject().put("text", system)))
-                    }
-                )
-                put("tools", declarations())
-            }
-            put("contents", contents)
-        }.toString()
+        var useThinking = initialIncludeThinking
 
         // Try each configured key with smart busy-wait retry countdown on 429/500/503
         for ((keyIndex, k) in keys.withIndex()) {
             var code = 0
             var text = ""
             val maxRetries = RETRY_WAITS_SEC.size
+            var attempt = 0
 
-            for (attempt in 0..maxRetries) {
+            while (attempt <= maxRetries) {
+                val body = buildRequestBody(system, contents, isGemma, useThinking, effectiveThinking)
                 val response = try {
                     http.post(
                         API.format(targetModel),
@@ -416,8 +510,8 @@ class GeminiBrain(
                 } catch (e: Exception) {
                     throw BrainError(
                         lang.t(
-                            "Network error contacting Google API: ${e.message}",
-                            "Verkkovirhe Google API -yhteydessä: ${e.message}",
+                            "Network error contacting Google API ($targetModel): ${e.message}",
+                            "Verkkovirhe Google API -yhteydessä ($targetModel): ${e.message}",
                         )
                     )
                 }
@@ -427,7 +521,12 @@ class GeminiBrain(
                 val json = runCatching { JSONObject(text) }.getOrNull()
                 if (code in 200..299 && json != null) return json
 
-                val errMsg = json?.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() } ?: "HTTP $code"
+                val errMsg = extractApiError(text, code)
+                if (code == 400 && useThinking && !errMsg.contains("API key", ignoreCase = true)) {
+                    useThinking = false
+                    onThinkingRejected()
+                    continue
+                }
                 lastErr = formatError(code, targetModel, errMsg, lang)
 
                 // Immediately rotate to backup key on 429 if available before waiting
@@ -454,6 +553,7 @@ class GeminiBrain(
                         )
                         sleep(1000L)
                     }
+                    attempt++
                     continue
                 }
                 break
@@ -469,30 +569,80 @@ class GeminiBrain(
         return m?.groupValues?.get(1)?.toIntOrNull()
     }
 
-    private fun formatError(code: Int, targetModel: String, errMsg: String, lang: Lang): String = when {
-        code in BUSY_CODES -> lang.t(
-            "Google servers are busy right now ($code). Try again shortly or pick another model.",
-            "Googlen palvelimet ovat ruuhkaisia ($code). Yritä hetken päästä tai vaihda mallia.",
-        )
-        code == 429 -> lang.t(
-            "Quota reached (429) for $targetModel ($errMsg).",
-            "Kiintiö täynnä (429) mallille $targetModel ($errMsg).",
-        )
-        code == 400 && errMsg.contains("API key", ignoreCase = true) -> lang.t(
-            "API key rejected (400): $errMsg. Use Test Key in Settings to check.",
-            "API-avain hylättiin (400): $errMsg. Tarkista avain Asetuksissa Testaa-napilla.",
-        )
-        code == 401 || code == 403 -> lang.t(
-            "API key was rejected ($code): $errMsg",
-            "API-avain hylättiin ($code): $errMsg",
-        )
-        else -> "Gemini $code ($targetModel): $errMsg"
+    private fun formatError(code: Int, targetModel: String, errMsg: String, lang: Lang): String {
+        val keySuffix = if (keyLabel.isNotBlank()) " [$keyLabel]" else ""
+        return when {
+            code in BUSY_CODES -> lang.t(
+                "Google servers busy ($code) on $targetModel$keySuffix: $errMsg",
+                "Googlen palvelimet ruuhkaisia ($code) mallilla $targetModel$keySuffix: $errMsg",
+            )
+            code == 429 -> lang.t(
+                "Quota reached (429) for $targetModel$keySuffix: $errMsg",
+                "Kiintiö täynnä (429) mallille $targetModel$keySuffix: $errMsg",
+            )
+            code == 400 && errMsg.contains("API key", ignoreCase = true) -> lang.t(
+                "API key rejected (400) on $targetModel$keySuffix: $errMsg. Use Test Key in Settings to check.",
+                "API-avain hylättiin (400) mallilla $targetModel$keySuffix: $errMsg. Tarkista avain Asetuksissa Testaa-napilla.",
+            )
+            code == 401 || code == 403 -> lang.t(
+                "API key was rejected ($code) on $targetModel$keySuffix: $errMsg",
+                "API-avain hylättiin ($code) mallilla $targetModel$keySuffix: $errMsg",
+            )
+            else -> "Gemini $code ($targetModel$keySuffix): $errMsg"
+        }
     }
 
     companion object {
         val RETRY_WAITS_SEC = listOf(2, 5, 10)
         val BUSY_CODES = setOf(500, 503)
         val RETRYABLE_CODES = setOf(429, 500, 503)
+
+        internal fun extractApiError(raw: String, code: Int): String {
+            val trimmed = raw.trim()
+            if (trimmed.isEmpty()) return "HTTP $code"
+            if (trimmed.startsWith("{")) {
+                val err = runCatching { JSONObject(trimmed).optJSONObject("error") }.getOrNull()
+                if (err != null) {
+                    val msg = err.optString("message", "").trim()
+                    val status = err.optString("status", "").trim()
+                    if (msg.isNotEmpty()) {
+                        return if (status.isNotEmpty() && !msg.contains(status, ignoreCase = true)) {
+                            "$status: $msg"
+                        } else {
+                            msg
+                        }
+                    }
+                }
+            }
+            if (trimmed.startsWith("[")) {
+                val arr = runCatching { JSONArray(trimmed) }.getOrNull()
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val err = arr.optJSONObject(i)?.optJSONObject("error") ?: continue
+                        val msg = err.optString("message", "").trim()
+                        val status = err.optString("status", "").trim()
+                        if (msg.isNotEmpty()) {
+                            return if (status.isNotEmpty() && !msg.contains(status, ignoreCase = true)) {
+                                "$status: $msg"
+                            } else {
+                                msg
+                            }
+                        }
+                    }
+                }
+            }
+            for (line in trimmed.lineSequence()) {
+                val l = line.trim()
+                if (l.startsWith("data:")) {
+                    val payload = l.removePrefix("data:").trim()
+                    if (payload.startsWith("{") || payload.startsWith("[")) {
+                        val nested = extractApiError(payload, code)
+                        if (nested != "HTTP $code") return nested
+                    }
+                }
+            }
+            return trimmed.take(240).ifBlank { "HTTP $code" }
+        }
         const val API = "https://generativelanguage.googleapis.com/v1beta/models/%s:generateContent"
         const val STREAM_API = "https://generativelanguage.googleapis.com/v1beta/models/%s:streamGenerateContent?alt=sse"
         const val LIST_MODELS_API = "https://generativelanguage.googleapis.com/v1beta/models?pageSize=100"

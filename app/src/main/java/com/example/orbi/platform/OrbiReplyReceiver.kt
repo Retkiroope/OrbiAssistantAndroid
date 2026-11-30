@@ -10,7 +10,9 @@ import com.example.orbi.core.CreditMonitor
 import com.example.orbi.core.Fast
 import com.example.orbi.core.FastCommands
 import com.example.orbi.core.GeminiBrain
+import com.example.orbi.core.Models
 import com.example.orbi.core.NoteStore
+import com.example.orbi.core.OpenAiCompatBrain
 import com.example.orbi.core.Provider
 import com.example.orbi.core.UsageBucket
 import com.example.orbi.core.VoiceText
@@ -75,23 +77,32 @@ class OrbiReplyReceiver : BroadcastReceiver() {
                                     "Kuukauden API-krediittiraja täynnä. Avaa Orbi → Käyttö & rajat säätääksesi tai vaihda ilmaistilaan.",
                                 )
                             } else {
-                                val brain = if (settings.provider == Provider.GEMINI) {
-                                    val geminiKey = if (settings.freeOnly) {
-                                        keys.get(Provider.GEMINI, 1)
-                                    } else {
-                                        keys.get(Provider.GEMINI, 2).ifBlank { keys.get(Provider.GEMINI, 1) }
+                                val brain = when (settings.provider) {
+                                    Provider.GEMINI -> {
+                                        val key2 = if (settings.freeOnly) "" else keys.get(Provider.GEMINI, 2)
+                                        val usingKey2 = key2.isNotBlank()
+                                        val geminiKey = if (usingKey2) key2 else keys.get(Provider.GEMINI, 1)
+                                        GeminiBrain(
+                                            apiKey = geminiKey,
+                                            model = settings.geminiModel,
+                                            tools = actions,
+                                            secondaryApiKey = "",
+                                            keyLabel = Models.geminiKeyLabel(geminiKey, isKey2Paid = usingKey2, lang = settings.lang),
+                                            thinkingLevel = Models.effectiveThinkingLevel(Provider.GEMINI, settings.geminiModel, settings.thinkingLevel),
+                                        )
                                     }
-                                    GeminiBrain(
-                                        apiKey = geminiKey,
-                                        model = settings.geminiModel,
+                                    Provider.OPENROUTER -> OpenAiCompatBrain(
+                                        provider = Provider.OPENROUTER,
+                                        apiKey = keys.get(Provider.OPENROUTER, 1),
+                                        model = settings.openRouterModel,
                                         tools = actions,
-                                        secondaryApiKey = "",
+                                        thinkingLevel = Models.effectiveThinkingLevel(Provider.OPENROUTER, settings.openRouterModel, settings.thinkingLevel),
                                     )
-                                } else {
-                                    ClaudeBrain(
+                                    else -> ClaudeBrain(
                                         apiKey = keys.get(Provider.CLAUDE, 1),
                                         model = settings.claudeModel,
                                         tools = actions,
+                                        thinkingLevel = Models.effectiveThinkingLevel(Provider.CLAUDE, settings.claudeModel, settings.thinkingLevel),
                                     )
                                 }
                                 val reply = brain.respond(

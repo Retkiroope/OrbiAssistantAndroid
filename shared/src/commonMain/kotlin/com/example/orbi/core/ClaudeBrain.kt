@@ -19,6 +19,7 @@ class ClaudeBrain(
     override val model: String,
     private val tools: ToolRunner,
     private val vertex: VertexConfig? = null,
+    private val thinkingLevel: ThinkingLevel = ThinkingLevel.AUTO,
     private val http: HttpPost = OkHttpPost,
     private val sleep: (Long) -> Unit = { Thread.sleep(it) },
 ) : Brain {
@@ -154,6 +155,8 @@ class ClaudeBrain(
         val modelShort = Models.shortLabel(model)
         val targetTag = if (useVertex) "$modelShort · Vertex" else modelShort
         val streamTracker = StreamProgressTracker(ask, modelShort)
+        val effectiveThinking = Models.effectiveThinkingLevel(Provider.CLAUDE, model, thinkingLevel.id)
+        var allowThinking = thinkingBudgetFor(effectiveThinking) != null
 
         repeat(Brain.MAX_ROUNDS) { round ->
             ask.onStep(
@@ -164,34 +167,30 @@ class ClaudeBrain(
                 }
             )
             val useStream = http === OkHttpPost
-            val requestBody = JSONObject().apply {
-                if (useVertex) {
-                    put("anthropic_version", VERTEX_ANTHROPIC_VERSION)
-                } else {
-                    put("model", model)
-                }
-                put("max_tokens", 8192)
-                if (useStream) {
-                    put("stream", true)
-                }
-                put(
-                    "system",
-                    JSONArray().put(
-                        JSONObject().apply {
-                            put("type", "text")
-                            put("text", systemText)
-                            put("cache_control", JSONObject().put("type", "ephemeral"))
-                        }
-                    )
-                )
-                put("tools", toolDefinitions())
-                put("messages", messages)
-            }.toString()
 
             val json = if (useStream) {
-                postStreamWithRetry(key, useVertex, requestBody, ask, streamTracker)
+                postStreamWithRetry(
+                    key = key,
+                    useVertex = useVertex,
+                    systemText = systemText,
+                    messages = messages,
+                    initialIncludeThinking = allowThinking,
+                    effectiveThinking = effectiveThinking,
+                    ask = ask,
+                    tracker = streamTracker,
+                    onThinkingRejected = { allowThinking = false },
+                )
             } else {
-                postWithRetry(key, useVertex, requestBody, ask)
+                postWithRetry(
+                    key = key,
+                    useVertex = useVertex,
+                    systemText = systemText,
+                    messages = messages,
+                    initialIncludeThinking = allowThinking,
+                    effectiveThinking = effectiveThinking,
+                    ask = ask,
+                    onThinkingRejected = { allowThinking = false },
+                )
             }
 
             json.optJSONObject("usage")?.let { u ->
@@ -271,18 +270,82 @@ class ClaudeBrain(
         )
     }
 
+    private fun thinkingBudgetFor(level: ThinkingLevel): Int? = when (level) {
+        ThinkingLevel.MINIMAL, ThinkingLevel.LOW -> 2048
+        ThinkingLevel.MEDIUM -> 6144
+        ThinkingLevel.HIGH -> 16384
+        ThinkingLevel.AUTO, ThinkingLevel.OFF -> null
+    }
+
+    private fun buildRequestBody(
+        useVertex: Boolean,
+        useStream: Boolean,
+        systemText: String,
+        messages: JSONArray,
+        includeThinking: Boolean,
+        effectiveThinking: ThinkingLevel,
+    ): String {
+        val budget = if (includeThinking) thinkingBudgetFor(effectiveThinking) else null
+        return JSONObject().apply {
+            if (useVertex) {
+                put("anthropic_version", VERTEX_ANTHROPIC_VERSION)
+            } else {
+                put("model", model)
+            }
+            put("max_tokens", if (budget != null) budget + 8192 else 8192)
+            if (budget != null) {
+                put(
+                    "thinking",
+                    JSONObject().apply {
+                        put("type", "enabled")
+                        put("budget_tokens", budget)
+                    }
+                )
+            }
+            if (useStream) {
+                put("stream", true)
+            }
+            put(
+                "system",
+                JSONArray().put(
+                    JSONObject().apply {
+                        put("type", "text")
+                        put("text", systemText)
+                        put("cache_control", JSONObject().put("type", "ephemeral"))
+                    }
+                )
+            )
+            put("tools", toolDefinitions())
+            put("messages", messages)
+        }.toString()
+    }
+
     private fun postStreamWithRetry(
         key: String,
         useVertex: Boolean,
-        requestBody: String,
+        systemText: String,
+        messages: JSONArray,
+        initialIncludeThinking: Boolean,
+        effectiveThinking: ThinkingLevel,
         ask: Ask,
         tracker: StreamProgressTracker,
+        onThinkingRejected: () -> Unit,
     ): JSONObject {
         val lang = ask.lang
         val maxRetries = RETRY_WAITS_SEC.size
+        var useThinking = initialIncludeThinking
         var lastErr = ""
+        var attempt = 0
 
-        for (attempt in 0..maxRetries) {
+        while (attempt <= maxRetries) {
+            val requestBody = buildRequestBody(
+                useVertex = useVertex,
+                useStream = true,
+                systemText = systemText,
+                messages = messages,
+                includeThinking = useThinking,
+                effectiveThinking = effectiveThinking,
+            )
             val (url, headers) = if (useVertex) {
                 val cfg = vertex!!
                 val access = VertexAuth.getAccessToken(cfg.serviceAccountJson, lang)
@@ -467,6 +530,12 @@ class ClaudeBrain(
             val errMsg = errObj?.optString("message")?.takeIf { it.isNotBlank() } ?: streamErr ?: "HTTP $code"
             if (useVertex && code == 401 && attempt == 0) {
                 VertexAuth.clearTokenCache()
+                attempt++
+                continue
+            }
+            if (code == 400 && useThinking) {
+                useThinking = false
+                onThinkingRejected()
                 continue
             }
             lastErr = formatHttpError(code, errMsg, useVertex, lang)
@@ -482,6 +551,7 @@ class ClaudeBrain(
                     )
                     sleep(1000L)
                 }
+                attempt++
                 continue
             }
             break
@@ -527,14 +597,28 @@ class ClaudeBrain(
     private fun postWithRetry(
         key: String,
         useVertex: Boolean,
-        requestBody: String,
+        systemText: String,
+        messages: JSONArray,
+        initialIncludeThinking: Boolean,
+        effectiveThinking: ThinkingLevel,
         ask: Ask,
+        onThinkingRejected: () -> Unit,
     ): JSONObject {
         val lang = ask.lang
         val maxRetries = RETRY_WAITS_SEC.size
+        var useThinking = initialIncludeThinking
         var lastErr = ""
+        var attempt = 0
 
-        for (attempt in 0..maxRetries) {
+        while (attempt <= maxRetries) {
+            val requestBody = buildRequestBody(
+                useVertex = useVertex,
+                useStream = false,
+                systemText = systemText,
+                messages = messages,
+                includeThinking = useThinking,
+                effectiveThinking = effectiveThinking,
+            )
             val (url, headers) = if (useVertex) {
                 val cfg = vertex!!
                 val access = VertexAuth.getAccessToken(cfg.serviceAccountJson, lang)
@@ -575,6 +659,12 @@ class ClaudeBrain(
             val errMsg = errObj?.optString("message")?.takeIf { it.isNotBlank() } ?: "HTTP $code"
             if (useVertex && code == 401 && attempt == 0) {
                 VertexAuth.clearTokenCache()
+                attempt++
+                continue
+            }
+            if (code == 400 && useThinking) {
+                useThinking = false
+                onThinkingRejected()
                 continue
             }
             lastErr = if (useVertex) {
@@ -623,6 +713,7 @@ class ClaudeBrain(
                     )
                     sleep(1000L)
                 }
+                attempt++
                 continue
             }
             break

@@ -17,12 +17,14 @@ import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
@@ -479,18 +481,28 @@ fun LiveStepsPill(
                         }
                     }
                     if (streamingThinking.isNotBlank()) {
-                        val snippet = streamingThinking
-                            .replace(Regex("\\s+"), " ")
-                            .trim()
-                            .takeLast(140)
-                        Text(
-                            text = snippet,
-                            style = MaterialTheme.typography.labelSmall.copy(fontStyle = FontStyle.Italic),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant.copy(alpha = 0.8f),
-                            maxLines = 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.padding(top = 2.dp),
-                        )
+                        val thinkScrollState = rememberScrollState()
+                        LaunchedEffect(streamingThinking.length, thinkScrollState.maxValue) {
+                            if (thinkScrollState.maxValue > 0) {
+                                thinkScrollState.scrollTo(thinkScrollState.maxValue)
+                            }
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(top = 4.dp)
+                                .heightIn(max = 150.dp)
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.45f))
+                                .verticalScroll(thinkScrollState)
+                                .padding(horizontal = 8.dp, vertical = 6.dp)
+                                .testTag("live_streaming_thinking_box"),
+                        ) {
+                            FormattedThinkingBody(
+                                thinking = streamingThinking,
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                        }
                     }
                 }
             }
@@ -566,8 +578,100 @@ fun CollapsibleThinkingBlock(
                     }
                 }
                 if (thinking.isNotBlank()) {
+                    FormattedThinkingBody(
+                        thinking = thinking,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("collapsible_thinking_body"),
+                    )
+                }
+            }
+        }
+    }
+}
+
+private val THINKING_NUMBERED_STEP_REGEX = Regex("""^\s*(\d+[.)])\s+(.*)$""")
+private val THINKING_BULLET_STEP_REGEX = Regex("""^\s*([-*•])\s+(.*)$""")
+
+private fun cleanThinkingLineText(raw: String): String =
+    raw.trim()
+        .removePrefix("### ")
+        .removePrefix("## ")
+        .removePrefix("# ")
+        .replace("**", "")
+
+/**
+ * Multi-line formatted thinking body that preserves newlines and renders numbered (1., 2.)
+ * and bulleted (-, *, •) reasoning steps cleanly.
+ */
+@Composable
+fun FormattedThinkingBody(
+    thinking: String,
+    modifier: Modifier = Modifier,
+) {
+    val ext = OrbiThemeTokens.extended
+    val lines = remember(thinking) {
+        thinking
+            .replace("\r\n", "\n")
+            .replace('\r', '\n')
+            .lines()
+            .map { it.trimEnd() }
+            .filter { it.isNotBlank() }
+    }
+    if (lines.isEmpty()) return
+
+    Column(
+        modifier = modifier,
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        lines.forEach { line ->
+            val numMatch = THINKING_NUMBERED_STEP_REGEX.matchEntire(line)
+            val bulletMatch = if (numMatch == null) THINKING_BULLET_STEP_REGEX.matchEntire(line) else null
+            when {
+                numMatch != null -> {
+                    val prefix = numMatch.groupValues[1]
+                    val body = cleanThinkingLineText(numMatch.groupValues[2])
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Text(
+                            text = prefix,
+                            style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                            color = ext.thinking,
+                        )
+                        Text(
+                            text = body,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                bulletMatch != null -> {
+                    val body = cleanThinkingLineText(bulletMatch.groupValues[2])
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.Top,
+                    ) {
+                        Text(
+                            text = "•",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = ext.thinking,
+                        )
+                        Text(
+                            text = body,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.weight(1f),
+                        )
+                    }
+                }
+                else -> {
                     Text(
-                        text = thinking,
+                        text = cleanThinkingLineText(line),
                         style = MaterialTheme.typography.bodySmall.copy(fontStyle = FontStyle.Italic),
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )

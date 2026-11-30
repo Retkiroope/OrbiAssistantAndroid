@@ -183,11 +183,14 @@ fun main(args: Array<String>) {
 
         if (showVoicePopup) {
             val startedFromButton = compactPopupRequested
+            val savedPopupBounds = remember { controller.loadPopupBounds() }
             VoicePopupWindow(
                 state = uiState,
                 controller = controller,
                 icon = appIcon,
                 startFocusable = startedFromButton,
+                savedBounds = savedPopupBounds,
+                onSaveBounds = controller::savePopupBounds,
                 onOpenAndSaveMain = {
                     compactPopupRequested = false
                     controller.desktopSavePopupChat()
