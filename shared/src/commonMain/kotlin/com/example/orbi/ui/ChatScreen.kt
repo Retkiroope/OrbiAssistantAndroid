@@ -10,6 +10,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -22,6 +23,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
@@ -156,6 +158,8 @@ fun ChatScreen(
     onPcQuickSend: (String) -> Unit,
     onToggleDesktopAlwaysOnTop: () -> Unit = {},
     onRespondDesktopConfirm: (String, Boolean, Boolean) -> Unit = { _, _, _ -> },
+    onSelectDesktopMode: (String) -> Unit = {},
+    onSelectDesktopModel: (String, String) -> Unit = { _, _ -> },
 ) {
     val pc = state.pcRemote
     val isPcMode = pc.isActive
@@ -257,33 +261,64 @@ fun ChatScreen(
 
                 Spacer(Modifier.width(4.dp))
 
-                // Active Model Picker Pill
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(11.dp))
-                        .background(Color(0xFF191C24))
-                        .border(1.dp, modelAccent.copy(alpha = 0.48f), RoundedCornerShape(11.dp))
-                        .clickable(onClick = onOpenModelPicker)
-                        .padding(horizontal = 10.dp, vertical = 6.dp)
-                        .testTag("model_picker_pill"),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Box(Modifier.size(7.dp).clip(CircleShape).background(modelAccent))
-                    Spacer(Modifier.width(7.dp))
-                    Text(
-                        text = modelLabel,
-                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
-                    Spacer(Modifier.width(3.dp))
-                    Icon(
-                        imageVector = Icons.Filled.KeyboardArrowDown,
-                        contentDescription = null,
-                        tint = modelAccent,
-                        modifier = Modifier.size(16.dp),
-                    )
+                // Compact Active Model Indicator at Top (also opens anchored dropdown if clicked)
+                var showTopModelMenu by remember { mutableStateOf(false) }
+                val shortTopModelLabel = remember(modelLabel) {
+                    modelLabel
+                        .replace(" (Antigravity)", "")
+                        .replace(" (Claude Code)", "")
+                        .trim()
+                }
+                Box {
+                    Row(
+                        modifier = Modifier
+                            .widthIn(max = 200.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF191E2A))
+                            .border(1.dp, modelAccent.copy(alpha = 0.40f), RoundedCornerShape(10.dp))
+                            .clickable {
+                                if (state.desktop.bridgeConnected && state.desktop.modes.isNotEmpty()) {
+                                    showTopModelMenu = true
+                                } else {
+                                    onOpenModelPicker()
+                                }
+                            }
+                            .padding(horizontal = 9.dp, vertical = 5.dp)
+                            .testTag("model_picker_pill"),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Box(Modifier.size(6.dp).clip(CircleShape).background(modelAccent))
+                        Spacer(Modifier.width(6.dp))
+                        Text(
+                            text = shortTopModelLabel,
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                        Spacer(Modifier.width(2.dp))
+                        Icon(
+                            imageVector = Icons.Filled.KeyboardArrowDown,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(14.dp),
+                        )
+                    }
+                    if (state.desktop.bridgeConnected && state.desktop.modes.isNotEmpty()) {
+                        DesktopModelDropdownMenu(
+                            expanded = showTopModelMenu,
+                            state = state,
+                            onSelectMode = { mode ->
+                                onSelectDesktopMode(mode)
+                                showTopModelMenu = false
+                            },
+                            onSelectModel = { mode, mod ->
+                                onSelectDesktopModel(mode, mod)
+                                showTopModelMenu = false
+                            },
+                            onDismiss = { showTopModelMenu = false },
+                        )
+                    }
                 }
 
                 DesktopHeaderChip(
@@ -889,6 +924,8 @@ fun ChatScreen(
                 isPcMode = isPcMode,
                 effectiveBusy = if (isPcMode) pc.busy else (state.orb == OrbState.THINKING || state.orb == OrbState.SPEAKING),
                 effectiveLang = lang,
+                modelLabel = modelLabel,
+                modelAccent = modelAccent,
                 withMic = withMic,
                 onUpdateDraft = onUpdateDraft,
                 onAddAttachmentRefs = onAddAttachmentRefs,
@@ -900,6 +937,9 @@ fun ChatScreen(
                 onStop = onStop,
                 onTalkStart = onTalkStart,
                 onTalkEnd = onTalkEnd,
+                onOpenModelPicker = onOpenModelPicker,
+                onSelectDesktopMode = onSelectDesktopMode,
+                onSelectDesktopModel = onSelectDesktopModel,
                 modifier = Modifier
                     .widthIn(max = maxColWidth)
                     .fillMaxWidth(),
@@ -1494,6 +1534,8 @@ private fun ComposerDock(
     isPcMode: Boolean,
     effectiveBusy: Boolean,
     effectiveLang: Lang,
+    modelLabel: String,
+    modelAccent: Color,
     withMic: (() -> Unit) -> Boolean,
     onUpdateDraft: (String) -> Unit,
     onAddAttachmentRefs: (List<String>) -> Unit,
@@ -1505,6 +1547,9 @@ private fun ComposerDock(
     onStop: () -> Unit,
     onTalkStart: () -> Unit,
     onTalkEnd: () -> Unit,
+    onOpenModelPicker: () -> Unit = {},
+    onSelectDesktopMode: (String) -> Unit = {},
+    onSelectDesktopModel: (String, String) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier,
 ) {
     val lang = effectiveLang
@@ -1513,6 +1558,7 @@ private fun ComposerDock(
     val busy = effectiveBusy
 
     var showAttachMenu by remember { mutableStateOf(false) }
+    var showComposerModelMenu by remember { mutableStateOf(false) }
     val attachmentPicker = rememberAttachmentPicker(onPicked = onAddAttachmentRefs)
 
     val currentListening by rememberUpdatedState(listening)
@@ -1753,6 +1799,63 @@ private fun ComposerDock(
                                     attachmentPicker.pickFiles()
                                 },
                                 modifier = Modifier.testTag("attach_file_option"),
+                            )
+                        }
+                    }
+                }
+
+                // Antigravity-style inline Model Dropdown right inside the Windows chat composer bar!
+                if (state.desktop.isDesktopApp) {
+                    Spacer(Modifier.width(4.dp))
+                    Box {
+                        Row(
+                            modifier = Modifier
+                                .widthIn(max = 280.dp)
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(Color(0xFF1D2230))
+                                .border(1.dp, modelAccent.copy(alpha = 0.45f), RoundedCornerShape(999.dp))
+                                .clickable {
+                                    if (state.desktop.bridgeConnected && state.desktop.modes.isNotEmpty()) {
+                                        showComposerModelMenu = true
+                                    } else {
+                                        onOpenModelPicker()
+                                    }
+                                }
+                                .padding(horizontal = 11.dp, vertical = 6.dp)
+                                .testTag("composer_model_dropdown_button"),
+                            verticalAlignment = Alignment.CenterVertically,
+                        ) {
+                            Box(Modifier.size(7.dp).clip(CircleShape).background(modelAccent))
+                            Spacer(Modifier.width(7.dp))
+                            Text(
+                                text = modelLabel,
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Spacer(Modifier.width(3.dp))
+                            Icon(
+                                imageVector = Icons.Filled.KeyboardArrowDown,
+                                contentDescription = null,
+                                tint = modelAccent,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+
+                        if (state.desktop.bridgeConnected && state.desktop.modes.isNotEmpty()) {
+                            DesktopModelDropdownMenu(
+                                expanded = showComposerModelMenu,
+                                state = state,
+                                onSelectMode = { mode ->
+                                    onSelectDesktopMode(mode)
+                                    showComposerModelMenu = false
+                                },
+                                onSelectModel = { mode, mod ->
+                                    onSelectDesktopModel(mode, mod)
+                                    showComposerModelMenu = false
+                                },
+                                onDismiss = { showComposerModelMenu = false },
                             )
                         }
                     }
@@ -2009,5 +2112,172 @@ private fun desktopQuickColors(accent: String): Triple<Color, Color, Color> = wh
     "lime" -> Triple(Color(0xFF1D2808), Color(0x80B8FF00), Color(0xFFB8FF00))
     "amber" -> Triple(Color(0xFF2B2009), Color(0x80FFB020), Color(0xFFFFB020))
     "cyan" -> Triple(Color(0xFF0B2230), Color(0x8038BDF8), Color(0xFF38BDF8))
-    else -> Triple(Color(0xFF12141A), Color(0xFF2B3140), Color(0xFFF1F3F7))
+    else -> Triple(Color(0xFF1A202D), Color(0xFF3E475B), Color(0xFFF3F5F9))
+}
+
+@Composable
+fun DesktopModelDropdownMenu(
+    expanded: Boolean,
+    state: OrbiUiState,
+    onSelectMode: (String) -> Unit,
+    onSelectModel: (String, String) -> Unit,
+    onDismiss: () -> Unit,
+) {
+    val d = state.desktop
+    val visibleModes = remember(d.modes, d.activeMode) {
+        d.modes.filter { it.id != "opencode" || d.activeMode == "opencode" }
+    }
+    var viewedModeId by remember(expanded, d.activeMode, visibleModes) {
+        mutableStateOf(
+            visibleModes.firstOrNull { it.id == d.activeMode }?.id
+                ?: visibleModes.firstOrNull()?.id.orEmpty()
+        )
+    }
+
+    DropdownMenu(
+        expanded = expanded,
+        onDismissRequest = onDismiss,
+        containerColor = Color(0xFF171C26),
+        modifier = Modifier
+            .width(336.dp)
+            .border(1.dp, Color(0xFF3E475B), RoundedCornerShape(14.dp)),
+    ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 8.dp, vertical = 4.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            // Compact horizontal provider pills across the top of the dropdown
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                for (mode in visibleModes) {
+                    val activeTab = mode.id == viewedModeId
+                    val isCurrentEngine = mode.id == d.activeMode
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(8.dp))
+                            .background(if (activeTab) Color(0xFF1D2808) else Color(0xFF222838))
+                            .border(
+                                width = 1.dp,
+                                color = if (activeTab) Color(0x99B8FF00) else Color(0xFF3E475B),
+                                shape = RoundedCornerShape(8.dp),
+                            )
+                            .clickable {
+                                viewedModeId = mode.id
+                                if (mode.models.isEmpty()) {
+                                    onSelectMode(mode.id)
+                                }
+                            }
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                    ) {
+                        Row(
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(4.dp),
+                        ) {
+                            if (isCurrentEngine) {
+                                Box(
+                                    modifier = Modifier
+                                        .size(5.dp)
+                                        .clip(CircleShape)
+                                        .background(MaterialTheme.colorScheme.primary),
+                                )
+                            }
+                            Text(
+                                text = mode.label,
+                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                color = if (activeTab) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                            )
+                        }
+                    }
+                }
+            }
+
+            HorizontalDivider(color = Color(0xFF2B3244))
+
+            val selectedMode = visibleModes.firstOrNull { it.id == viewedModeId }
+            val models = selectedMode?.models.orEmpty()
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 280.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(2.dp),
+            ) {
+                if (selectedMode != null && models.isEmpty()) {
+                    val isSelected = d.activeMode == selectedMode.id
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(if (isSelected) Color(0xFF1D2808) else Color.Transparent)
+                            .clickable { onSelectMode(selectedMode.id) }
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                    ) {
+                        Text(
+                            text = selectedMode.label,
+                            style = MaterialTheme.typography.bodySmall.copy(fontWeight = FontWeight.SemiBold),
+                            color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                        )
+                        if (isSelected) {
+                            Icon(
+                                imageVector = Icons.Filled.Check,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                    }
+                } else if (selectedMode != null) {
+                    for (m in models) {
+                        val isSelected = d.activeMode == selectedMode.id &&
+                            (d.activeModelId == m.id || (d.activeModelId.isBlank() && m == models.first()))
+                        val cleanLabel = m.label
+                            .replace(" (Antigravity)", "")
+                            .replace(" (Claude Code)", "")
+                            .trim()
+                        Row(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(9.dp))
+                                .background(if (isSelected) Color(0xFF1D2808) else Color.Transparent)
+                                .clickable { onSelectModel(selectedMode.id, m.id) }
+                                .padding(horizontal = 10.dp, vertical = 7.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.SpaceBetween,
+                        ) {
+                            Text(
+                                text = cleanLabel,
+                                style = MaterialTheme.typography.bodySmall.copy(
+                                    fontWeight = if (isSelected) FontWeight.Bold else FontWeight.Medium,
+                                ),
+                                color = if (isSelected) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                modifier = Modifier.weight(1f),
+                            )
+                            if (isSelected) {
+                                Spacer(Modifier.width(8.dp))
+                                Icon(
+                                    imageVector = Icons.Filled.Check,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(15.dp),
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
 }

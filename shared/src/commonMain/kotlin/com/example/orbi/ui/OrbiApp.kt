@@ -195,7 +195,7 @@ fun OrbiApp(
                         onToggleVoice = vm::toggleVoice,
                         onDismissLearned = vm::clearLearnedBanner,
                         onOpenModelPicker = {
-                            if (isDesktopBridge) showDesktopModelSheet = true else showModelSheet = true
+                            if (!isDesktopBridge) showModelSheet = true
                         },
                         onOpenChats = { toggleDesktopPanel(DesktopPanelTab.CHATS) },
                         onOpenUsage = { toggleDesktopPanel(DesktopPanelTab.USAGE) },
@@ -209,6 +209,8 @@ fun OrbiApp(
                         onPcQuickSend = vm::pcSendMessage,
                         onToggleDesktopAlwaysOnTop = vm::desktopToggleAlwaysOnTop,
                         onRespondDesktopConfirm = vm::desktopRespondConfirm,
+                        onSelectDesktopMode = vm::desktopSelectHostMode,
+                        onSelectDesktopModel = vm::desktopSelectHostModel,
                     )
                 }
 
@@ -225,7 +227,7 @@ fun OrbiApp(
                         onSelectTab = { sideTab = it },
                         onSelectSettingsSubTab = { settingsSubTab = it },
                         onOpenModelPicker = {
-                            if (isDesktopBridge) showDesktopModelSheet = true else showModelSheet = true
+                            if (!isDesktopBridge) showModelSheet = true
                         },
                         onClose = { sideOpen = false },
                         modifier = Modifier
@@ -312,6 +314,8 @@ fun OrbiApp(
                         onPcQuickSend = vm::pcSendMessage,
                         onToggleDesktopAlwaysOnTop = vm::desktopToggleAlwaysOnTop,
                         onRespondDesktopConfirm = vm::desktopRespondConfirm,
+                        onSelectDesktopMode = vm::desktopSelectHostMode,
+                        onSelectDesktopModel = vm::desktopSelectHostModel,
                     )
 
                     OrbiDestination.CHATS -> ChatsScreen(
@@ -386,24 +390,6 @@ fun OrbiApp(
                 }
             },
             onDismiss = { showModelSheet = false },
-        )
-    }
-
-    if (showDesktopModelSheet && isDesktopBridge) {
-        val syntheticPc = PcRemoteUiState(
-            isActive = true,
-            mode = state.desktop.activeMode,
-            modes = state.desktop.modes,
-            model = state.desktop.activeModelId,
-            modelLabel = state.desktop.activeModelLabel,
-            lang = lang,
-        )
-        PcRemoteModelSheet(
-            pc = syntheticPc,
-            lang = lang,
-            onSelectMode = vm::desktopSelectHostMode,
-            onSelectModel = vm::desktopSelectHostModel,
-            onDismiss = { showDesktopModelSheet = false },
         )
     }
 

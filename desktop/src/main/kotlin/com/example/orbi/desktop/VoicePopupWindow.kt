@@ -31,6 +31,7 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Check
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
+import androidx.compose.material.icons.filled.KeyboardArrowDown
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material3.HorizontalDivider
@@ -68,6 +69,7 @@ import androidx.compose.ui.window.WindowPosition
 import androidx.compose.ui.window.rememberWindowState
 import com.example.orbi.OrbState
 import com.example.orbi.OrbiUiState
+import com.example.orbi.ui.DesktopModelDropdownMenu
 import com.example.orbi.ui.OrbiCoreCanvas
 import com.example.orbi.ui.RichMarkdownText
 import com.example.orbi.ui.TapWordReviewBox
@@ -491,23 +493,57 @@ fun VoicePopupWindow(
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        Row(
-                            modifier = Modifier
-                                .clip(RoundedCornerShape(999.dp))
-                                .background(Color(0xFF191C24))
-                                .border(1.dp, Color(0xFF2B3140), RoundedCornerShape(999.dp))
-                                .padding(horizontal = 9.dp, vertical = 4.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Box(Modifier.size(6.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
-                            Text(
-                                text = state.desktop.activeModelLabel.ifBlank { "Orbi" },
-                                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
-                                color = MaterialTheme.colorScheme.onSurface,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                            )
+                        var showPopupModelMenu by remember { mutableStateOf(false) }
+                        Box {
+                            Row(
+                                modifier = Modifier
+                                    .clip(RoundedCornerShape(999.dp))
+                                    .background(Color(0xFF1D2230))
+                                    .border(1.dp, Color(0xFF3E475B), RoundedCornerShape(999.dp))
+                                    .clickable {
+                                        focusable = true
+                                        if (state.desktop.modes.isNotEmpty()) {
+                                            showPopupModelMenu = true
+                                        }
+                                    }
+                                    .padding(horizontal = 9.dp, vertical = 4.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(5.dp),
+                            ) {
+                                Box(Modifier.size(6.dp).clip(CircleShape).background(MaterialTheme.colorScheme.primary))
+                                Text(
+                                    text = state.desktop.activeModelLabel
+                                        .replace(" (Antigravity)", "")
+                                        .replace(" (Claude Code)", "")
+                                        .trim()
+                                        .ifBlank { "Orbi" },
+                                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                )
+                                Icon(
+                                    imageVector = Icons.Filled.KeyboardArrowDown,
+                                    contentDescription = null,
+                                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    modifier = Modifier.size(13.dp),
+                                )
+                            }
+                            if (state.desktop.modes.isNotEmpty()) {
+                                DesktopModelDropdownMenu(
+                                    expanded = showPopupModelMenu,
+                                    state = state,
+                                    onSelectMode = { mode ->
+                                        controller.desktopSelectHostMode(mode)
+                                        showPopupModelMenu = false
+                                    },
+                                    onSelectModel = { mode, mod ->
+                                        controller.desktopSelectHostModel(mode, mod)
+                                        showPopupModelMenu = false
+                                    },
+                                    onDismiss = { showPopupModelMenu = false },
+                                )
+                            }
                         }
 
                         Spacer(Modifier.weight(1f))
