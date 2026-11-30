@@ -30,8 +30,8 @@ class ClaudeBrain(
         if (!useVertex && key.isEmpty()) {
             throw BrainError(
                 ask.lang.t(
-                    "No Claude key or Vertex AI credentials yet. Add one in Settings → Keys.",
-                    "Claude-avainta tai Vertex AI -tunnuksia ei ole vielä. Lisää Asetukset → Avaimet.",
+                    "No Claude API key yet. Add one in Settings → Keys.",
+                    "Claude API -avainta ei ole vielä. Lisää Asetukset → Avaimet.",
                 )
             )
         }

@@ -1,6 +1,7 @@
 package com.example.ui.theme
 
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
 import androidx.compose.material3.darkColorScheme
@@ -73,8 +74,11 @@ fun OrbiTheme(content: @Composable () -> Unit) {
             colorScheme = OrbiDarkColorScheme,
             typography = OrbiTypography,
             shapes = OrbiShapes,
-            content = content,
-        )
+        ) {
+            CompositionLocalProvider(LocalContentColor provides OrbiDarkColorScheme.onSurface) {
+                content()
+            }
+        }
     }
 }
 

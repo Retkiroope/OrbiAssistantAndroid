@@ -30,8 +30,6 @@ import com.example.orbi.core.QuickCommand
 import com.example.orbi.core.SpeechLearner
 import com.example.orbi.core.Turn
 import com.example.orbi.core.UsageBucket
-import com.example.orbi.core.VertexAuth
-import com.example.orbi.core.VertexConfig
 import com.example.orbi.core.VoiceText
 import com.example.orbi.core.WordToken
 import com.example.orbi.data.AndroidRemoteSessionStore
@@ -129,6 +127,7 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
     private val _uiState = MutableStateFlow(
         OrbiUiState(
             settings = prefs.load(),
+            appVersionLabel = "${com.example.BuildConfig.VERSION_NAME} (build ${com.example.BuildConfig.VERSION_CODE})",
             notes = noteStore.all(),
             learnedCorrections = speechLearner.all(),
             customCommands = customCommandStore.all(),
@@ -136,12 +135,10 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
             hasGeminiKey2 = keys.has(Provider.GEMINI, 2),
             hasOpenRouterKey = keys.has(Provider.OPENROUTER, 1),
             hasClaudeKey = keys.has(Provider.CLAUDE, 1),
-            hasVertexAccount = keys.hasVertexServiceAccount(),
             geminiKey1Preview = keys.maskedPreview(Provider.GEMINI, 1),
             geminiKey2Preview = keys.maskedPreview(Provider.GEMINI, 2),
             openRouterKeyPreview = keys.maskedPreview(Provider.OPENROUTER, 1),
             claudeKeyPreview = keys.maskedPreview(Provider.CLAUDE, 1),
-            vertexProjectPreview = keys.vertexProjectPreview(),
             monthlyCredits = creditMonitor.load(),
             accessibilityEnabled = OrbiAccessibilityService.isEnabled,
             overlayGranted = OrbiFloatingOverlay.canDraw(app),
@@ -470,140 +467,6 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                 )
             }
         )
-    }
-
-    fun saveVertexServiceAccountJson(rawJson: String) {
-        val lang = _uiState.value.lang
-        val clean = rawJson.trim()
-        if (clean.isEmpty()) {
-            keys.setVertexServiceAccountJson("")
-            val updatedSettings = _uiState.value.settings.copy(claudeUseVertex = false)
-            prefs.save(updatedSettings)
-            _uiState.update {
-                it.copy(
-                    settings = updatedSettings,
-                    hasVertexAccount = false,
-                    vertexProjectPreview = null,
-                    vertexTestMessage = lang.t(
-                        "Vertex AI credentials removed.",
-                        "Vertex AI -tunnukset poistettu.",
-                    ),
-                    vertexTestOk = null,
-                )
-            }
-            return
-        }
-        val parsed = VertexAuth.parseAndValidate(clean, lang)
-        if (parsed.isFailure) {
-            _uiState.update {
-                it.copy(
-                    vertexTestBusy = false,
-                    vertexTestOk = false,
-                    vertexTestMessage = parsed.exceptionOrNull()?.message
-                        ?: lang.t("Invalid Service Account JSON.", "Virheellinen Service Account JSON."),
-                )
-            }
-            return
-        }
-        val acct = parsed.getOrThrow()
-        keys.setVertexServiceAccountJson(clean)
-        val nextSettings = _uiState.value.settings.copy(claudeUseVertex = true)
-        prefs.save(nextSettings)
-        _uiState.update {
-            it.copy(
-                settings = nextSettings,
-                hasVertexAccount = true,
-                vertexProjectPreview = acct.projectId,
-                vertexTestBusy = false,
-                vertexTestOk = true,
-                vertexTestMessage = lang.t(
-                    "Encrypted & saved for project \"${acct.projectId}\". Claude now routes via Vertex AI.",
-                    "Salattu ja tallennettu projektille \"${acct.projectId}\". Claude käyttää nyt Vertex AI:ta.",
-                ),
-            )
-        }
-    }
-
-    fun importVertexServiceAccountUri(uri: Uri) {
-        val lang = _uiState.value.lang
-        scope.launch {
-            val loaded = withContext(Dispatchers.IO) {
-                runCatching {
-                    val bytes = app.contentResolver.openInputStream(uri)?.use { input ->
-                        val out = java.io.ByteArrayOutputStream()
-                        val buf = ByteArray(4096)
-                        var total = 0
-                        while (true) {
-                            val r = input.read(buf)
-                            if (r <= 0) break
-                            total += r
-                            if (total > 65_536) {
-                                throw IllegalArgumentException(
-                                    lang.t("JSON file is too large (max 64 KB).", "JSON-tiedosto on liian suuri (maks 64 Kt).")
-                                )
-                            }
-                            out.write(buf, 0, r)
-                        }
-                        out.toByteArray()
-                    } ?: throw IllegalArgumentException(
-                        lang.t("Could not read selected file.", "Valittua tiedostoa ei voitu lukea.")
-                    )
-                    bytes.toString(Charsets.UTF_8)
-                }
-            }
-            loaded.onSuccess { jsonText ->
-                saveVertexServiceAccountJson(jsonText)
-            }.onFailure { err ->
-                _uiState.update {
-                    it.copy(
-                        vertexTestBusy = false,
-                        vertexTestOk = false,
-                        vertexTestMessage = err.message ?: lang.t("Failed to import JSON.", "JSON-tuonti epäonnistui."),
-                    )
-                }
-            }
-        }
-    }
-
-    fun testVertexCredentials() {
-        val s = _uiState.value.settings
-        val lang = s.lang
-        val rawJson = keys.getVertexServiceAccountJson()
-        if (rawJson.isBlank()) {
-            _uiState.update {
-                it.copy(
-                    vertexTestBusy = false,
-                    vertexTestOk = false,
-                    vertexTestMessage = lang.t(
-                        "Import or paste a Google Cloud Service Account JSON first.",
-                        "Tuo tai liitä Google Cloud Service Account JSON ensin.",
-                    ),
-                )
-            }
-            return
-        }
-        _uiState.update {
-            it.copy(
-                vertexTestBusy = true,
-                vertexTestOk = null,
-                vertexTestMessage = lang.t(
-                    "Testing Google Cloud Vertex AI authentication…",
-                    "Testataan Google Cloud Vertex AI -todennusta…",
-                ),
-            )
-        }
-        scope.launch {
-            val result = withContext(Dispatchers.IO) {
-                VertexAuth.testCredentials(rawJson, s.vertexRegion, lang)
-            }
-            _uiState.update {
-                it.copy(
-                    vertexTestBusy = false,
-                    vertexTestOk = result.ok,
-                    vertexTestMessage = result.message,
-                )
-            }
-        }
     }
 
     fun resetMonthlyCreditCounter() {
@@ -1596,7 +1459,7 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                             } else {
                                 var s = currentSettings
                             var bucket = resolveUsageBucket(s, targetProvider)
-                            val isGoogleCloudBilled = bucket == UsageBucket.VERTEX_CLAUDE || bucket == UsageBucket.GEMINI_PAID
+                            val isGoogleCloudBilled = bucket == UsageBucket.GEMINI_PAID
                             val currentMonthCredits = creditMonitor.load()
                             if (isGoogleCloudBilled && s.enforceCreditCap &&
                                 currentMonthCredits.googleCloudTotalUsd >= s.monthlyCreditBudgetUsd.toDouble()
@@ -1669,7 +1532,7 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                             usage = reply.usage,
                             fallbackTokens = estTokens,
                         )
-                        if ((bucket == UsageBucket.VERTEX_CLAUDE || bucket == UsageBucket.GEMINI_PAID) &&
+                        if (bucket == UsageBucket.GEMINI_PAID &&
                             !updatedCredits.warned80Pct &&
                             updatedCredits.googleCloudTotalUsd >= s.monthlyCreditBudgetUsd.toDouble() * 0.80
                         ) {
@@ -1678,8 +1541,8 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                             val budgetStr = CreditMonitor.formatUsd(s.monthlyCreditBudgetUsd.toDouble())
                             addNote(
                                 lang.t(
-                                    "Heads-up: estimated Google Cloud credit usage reached 80% (~$spentStr / $budgetStr this month).",
-                                    "Huomio: arvioitu Google Cloud -krediittien käyttö saavutti 80 % (~$spentStr / $budgetStr tässä kuussa).",
+                                    "Heads-up: estimated API credit usage reached 80% (~$spentStr / $budgetStr this month).",
+                                    "Huomio: arvioitu API-krediittien käyttö saavutti 80 % (~$spentStr / $budgetStr tässä kuussa).",
                                 )
                             )
                         }
@@ -1691,11 +1554,7 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                                 notes = noteStore.all(),
                             )
                         }
-                        val badge = if (bucket == UsageBucket.VERTEX_CLAUDE) {
-                            "${Models.shortLabel(reply.model)} · Vertex"
-                        } else {
-                            Models.badgeLabel(reply.model)
-                        }
+                        val badge = Models.badgeLabel(reply.model)
                                 deliverAnswer(
                                     reply = reply.text,
                                     modelLabel = badge,
@@ -2087,20 +1946,16 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
             keys.get(Provider.GEMINI, 2).ifBlank { keys.get(Provider.GEMINI, 1) }
         }
 
-    private fun shouldRouteClaudeViaVertex(s: Settings): Boolean =
-        (s.claudeUseVertex && keys.hasVertexServiceAccount()) ||
-            (!keys.has(Provider.CLAUDE, 1) && keys.hasVertexServiceAccount())
-
     private fun firstConfiguredAiProvider(): Provider? = when {
         keys.has(Provider.GEMINI, 1) || keys.has(Provider.GEMINI, 2) -> Provider.GEMINI
         keys.has(Provider.OPENROUTER, 1) -> Provider.OPENROUTER
-        keys.has(Provider.CLAUDE, 1) || keys.hasVertexServiceAccount() -> Provider.CLAUDE
+        keys.has(Provider.CLAUDE, 1) -> Provider.CLAUDE
         else -> null
     }
 
     private fun resolveUsageBucket(s: Settings, providerOverride: Provider? = null): UsageBucket =
         when (providerOverride ?: s.provider) {
-            Provider.CLAUDE -> if (shouldRouteClaudeViaVertex(s)) UsageBucket.VERTEX_CLAUDE else UsageBucket.ANTHROPIC_DIRECT
+            Provider.CLAUDE -> UsageBucket.ANTHROPIC_DIRECT
             Provider.GEMINI -> if (!s.freeOnly && keys.has(Provider.GEMINI, 2)) UsageBucket.GEMINI_PAID else UsageBucket.FREE_TIER
             else -> UsageBucket.FREE_TIER
         }
@@ -2120,20 +1975,11 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                 model = s.openRouterModel,
                 tools = actions,
             )
-            else -> {
-                val useVertex = shouldRouteClaudeViaVertex(s)
-                ClaudeBrain(
-                    apiKey = keys.get(Provider.CLAUDE, 1),
-                    model = s.claudeModel,
-                    tools = actions,
-                    vertex = if (useVertex) {
-                        VertexConfig(
-                            serviceAccountJson = keys.getVertexServiceAccountJson(),
-                            region = s.vertexRegion,
-                        )
-                    } else null,
-                )
-            }
+            else -> ClaudeBrain(
+                apiKey = keys.get(Provider.CLAUDE, 1),
+                model = s.claudeModel,
+                tools = actions,
+            )
         }
     }
 

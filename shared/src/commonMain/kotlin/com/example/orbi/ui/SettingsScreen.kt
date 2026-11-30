@@ -67,9 +67,6 @@ fun SettingsScreen(
     showBack: Boolean,
     onUpdateSettings: (Settings) -> Unit,
     onSaveKey: (Provider, String, Int) -> Unit,
-    onSaveVertexJson: (String) -> Unit,
-    onImportVertexRef: (String) -> Unit,
-    onTestVertex: () -> Unit,
     onTestGeminiKey: () -> Unit,
     onOpenModelPicker: () -> Unit,
     onTestVoice: () -> Unit,
@@ -98,8 +95,7 @@ fun SettingsScreen(
     val missingAnyCloudKey = !state.hasGeminiKey1 &&
         !state.hasGeminiKey2 &&
         !state.hasOpenRouterKey &&
-        !state.hasClaudeKey &&
-        !state.hasVertexAccount
+        !state.hasClaudeKey
 
     Column(
         modifier = Modifier
@@ -191,17 +187,13 @@ fun SettingsScreen(
                                 state = state,
                                 controller = controller,
                                 lang = l,
-                                onUpdateSettings = onUpdateSettings,
                                 onSaveKey = onSaveKey,
-                                onSaveVertexJson = onSaveVertexJson,
-                                onImportVertexRef = onImportVertexRef,
-                                onTestVertex = onTestVertex,
                                 onTestGeminiKey = onTestGeminiKey,
                             )
                         }
 
                         Text(
-                            text = "Orbi v2.0",
+                            text = "Orbi v${state.appVersionLabel}",
                             style = MaterialTheme.typography.labelSmall,
                             color = ext.textTertiary,
                             modifier = Modifier.padding(start = 4.dp, top = 4.dp, bottom = 16.dp),
@@ -755,7 +747,6 @@ private fun AiAndPhoneSettingsTab(
                     if (state.hasGeminiKey1) add("Gemini K1")
                     if (state.hasGeminiKey2) add("Gemini K2")
                     if (state.hasOpenRouterKey) add("OpenRouter")
-                    if (state.hasVertexAccount) add("Vertex AI")
                     if (state.hasClaudeKey) add("Claude")
                 }.joinToString(" · ").ifEmpty {
                     lang.t("No keys saved yet", "Ei tallennettuja avaimia")
@@ -834,11 +825,7 @@ private fun ApiKeysSettingsTab(
     state: OrbiUiState,
     controller: OrbiController,
     lang: Lang,
-    onUpdateSettings: (Settings) -> Unit,
     onSaveKey: (Provider, String, Int) -> Unit,
-    onSaveVertexJson: (String) -> Unit,
-    onImportVertexRef: (String) -> Unit,
-    onTestVertex: () -> Unit,
     onTestGeminiKey: () -> Unit,
 ) {
     if (state.desktop.isDesktopApp && state.desktop.bridgeConnected) {
@@ -848,15 +835,6 @@ private fun ApiKeysSettingsTab(
             lang = lang,
         )
     }
-
-    VertexAiSettingsSection(
-        state = state,
-        lang = lang,
-        onUpdateSettings = onUpdateSettings,
-        onSaveVertexJson = onSaveVertexJson,
-        onImportVertexRef = onImportVertexRef,
-        onTestVertex = onTestVertex,
-    )
 
     DesktopSettingsSection(title = lang.t("API Keys (Encrypted)", "API-avaimet (salattu)")) {
         KeyInputRow(

@@ -13,7 +13,6 @@ import com.example.orbi.core.GeminiBrain
 import com.example.orbi.core.NoteStore
 import com.example.orbi.core.Provider
 import com.example.orbi.core.UsageBucket
-import com.example.orbi.core.VertexConfig
 import com.example.orbi.core.VoiceText
 import com.example.orbi.data.Prefs
 import com.example.orbi.data.SecureKeys
@@ -62,21 +61,18 @@ class OrbiReplyReceiver : BroadcastReceiver() {
                         } else {
                             val keys = SecureKeys(context)
                             val creditMonitor = CreditMonitor(File(context.filesDir, "credit_usage.json"))
-                            val useVertexClaude = settings.provider == Provider.CLAUDE &&
-                                ((settings.claudeUseVertex && keys.hasVertexServiceAccount()) ||
-                                    (!keys.has(Provider.CLAUDE, 1) && keys.hasVertexServiceAccount()))
                             val bucket = when (settings.provider) {
-                                Provider.CLAUDE -> if (useVertexClaude) UsageBucket.VERTEX_CLAUDE else UsageBucket.ANTHROPIC_DIRECT
+                                Provider.CLAUDE -> UsageBucket.ANTHROPIC_DIRECT
                                 Provider.GEMINI -> if (!settings.freeOnly && keys.has(Provider.GEMINI, 2)) UsageBucket.GEMINI_PAID else UsageBucket.FREE_TIER
                                 else -> UsageBucket.FREE_TIER
                             }
-                            if ((bucket == UsageBucket.VERTEX_CLAUDE || bucket == UsageBucket.GEMINI_PAID) &&
+                            if (bucket == UsageBucket.GEMINI_PAID &&
                                 settings.enforceCreditCap &&
                                 creditMonitor.load().googleCloudTotalUsd >= settings.monthlyCreditBudgetUsd.toDouble()
                             ) {
                                 settings.lang.t(
-                                    "Monthly Google Cloud credit cap reached. Open Orbi → Usage & Limits to adjust or switch to Free mode.",
-                                    "Kuukauden Google Cloud -krediittiraja täynnä. Avaa Orbi → Käyttö & rajat säätääksesi tai vaihda ilmaistilaan.",
+                                    "Monthly API credit cap reached. Open Orbi → Usage & Limits to adjust or switch to Free mode.",
+                                    "Kuukauden API-krediittiraja täynnä. Avaa Orbi → Käyttö & rajat säätääksesi tai vaihda ilmaistilaan.",
                                 )
                             } else {
                                 val brain = if (settings.provider == Provider.GEMINI) {
@@ -96,12 +92,6 @@ class OrbiReplyReceiver : BroadcastReceiver() {
                                         apiKey = keys.get(Provider.CLAUDE, 1),
                                         model = settings.claudeModel,
                                         tools = actions,
-                                        vertex = if (useVertexClaude) {
-                                            VertexConfig(
-                                                serviceAccountJson = keys.getVertexServiceAccountJson(),
-                                                region = settings.vertexRegion,
-                                            )
-                                        } else null,
                                     )
                                 }
                                 val reply = brain.respond(

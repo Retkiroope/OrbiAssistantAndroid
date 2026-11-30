@@ -12,6 +12,7 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ExperimentalLayoutApi
 import androidx.compose.foundation.layout.FlowRow
@@ -58,6 +59,12 @@ import androidx.compose.material.icons.outlined.BarChart
 import androidx.compose.material.icons.outlined.Computer
 import androidx.compose.material.icons.outlined.ContentCopy
 import androidx.compose.material.icons.outlined.Description
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.isShiftPressed
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.material.icons.outlined.History
 import androidx.compose.material.icons.outlined.Key
 import androidx.compose.material.icons.outlined.PhotoCamera
@@ -111,10 +118,12 @@ import com.example.orbi.core.Turn
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.OrbiThemeTokens
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ChatScreen(
     state: OrbiUiState,
     showNavIconsInHeader: Boolean,
+    activeDesktopPanelTab: DesktopPanelTab? = null,
     withMic: (() -> Unit) -> Boolean,
     onUpdateDraft: (String) -> Unit,
     onAddAttachmentRefs: (List<String>) -> Unit,
@@ -138,6 +147,8 @@ fun ChatScreen(
     onOpenChats: () -> Unit,
     onOpenUsage: () -> Unit,
     onOpenSettings: () -> Unit,
+    onOpenDesktopTab: (DesktopPanelTab, DesktopSettingsSubTab?) -> Unit = { _, _ -> },
+    onOpenCompactPopup: () -> Unit = {},
     onOpenPcRemote: () -> Unit,
     onPcReconnect: () -> Unit,
     onPcDisconnect: () -> Unit,
@@ -189,46 +200,264 @@ fun ChatScreen(
             .imePadding()
             .navigationBarsPadding(),
     ) {
-        // Top Row 1: Brand + quick toggles & nav icons
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 2.dp),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            OrbiCoreCanvas(
-                state = displayOrb,
-                size = 30.dp,
-                rmsLevel = state.rmsLevel,
-            )
-            Spacer(Modifier.width(10.dp))
-            Text(
-                text = "ORBI",
-                style = MaterialTheme.typography.titleLarge,
-                color = MaterialTheme.colorScheme.onBackground,
-            )
+        val modelLabel = when {
+            isPcMode -> pc.effectiveModelBadge
+            state.desktop.bridgeConnected && state.desktop.activeModelLabel.isNotBlank() -> state.desktop.activeModelLabel
+            else -> Models.badgeLabel(state.settings.model)
+        }
+        val modelAccent = when {
+            isPcMode -> MaterialTheme.colorScheme.primary
+            state.desktop.bridgeConnected -> when {
+                state.desktop.activeMode.contains("claude", ignoreCase = true) -> ext.claudeAccent
+                state.desktop.activeMode.contains("openrouter", ignoreCase = true) -> ext.speaking
+                state.desktop.activeMode.contains("local", ignoreCase = true) -> MaterialTheme.colorScheme.secondary
+                else -> MaterialTheme.colorScheme.primary
+            }
+            else -> providerAccent(state.settings.provider)
+        }
 
-            Spacer(Modifier.weight(1f))
+        if (state.desktop.isDesktopApp) {
+            // =========================================================================
+            // WINDOWS MAIN APP SINGLE-ROW COCKPIT HEADER (with DEV badge & panel pills)
+            // =========================================================================
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                OrbiCoreCanvas(
+                    state = displayOrb,
+                    size = 28.dp,
+                    rmsLevel = state.rmsLevel,
+                )
+                Text(
+                    text = "ORBI",
+                    style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.ExtraBold),
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+                if (state.desktop.isDev) {
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(7.dp))
+                            .background(Color(0x22B8FF00))
+                            .border(1.dp, Color(0x66B8FF00), RoundedCornerShape(7.dp))
+                            .clickable { onOpenDesktopTab(DesktopPanelTab.SETTINGS, DesktopSettingsSubTab.AI) }
+                            .padding(horizontal = 6.dp, vertical = 2.dp)
+                            .testTag("desktop_dev_badge"),
+                    ) {
+                        Text(
+                            text = "DEV",
+                            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                            color = MaterialTheme.colorScheme.primary,
+                        )
+                    }
+                }
 
-            if (state.desktop.isDesktopApp) {
-                IconButton(
-                    onClick = onToggleDesktopAlwaysOnTop,
+                Spacer(Modifier.width(4.dp))
+
+                // Active Model Picker Pill
+                Row(
                     modifier = Modifier
-                        .size(40.dp)
-                        .testTag("desktop_pin_on_top_button"),
+                        .clip(RoundedCornerShape(11.dp))
+                        .background(Color(0xFF191C24))
+                        .border(1.dp, modelAccent.copy(alpha = 0.48f), RoundedCornerShape(11.dp))
+                        .clickable(onClick = onOpenModelPicker)
+                        .padding(horizontal = 10.dp, vertical = 6.dp)
+                        .testTag("model_picker_pill"),
+                    verticalAlignment = Alignment.CenterVertically,
                 ) {
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(modelAccent))
+                    Spacer(Modifier.width(7.dp))
+                    Text(
+                        text = modelLabel,
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                    Spacer(Modifier.width(3.dp))
                     Icon(
-                        imageVector = if (state.desktop.alwaysOnTop) Icons.Filled.PushPin else Icons.Outlined.PushPin,
-                        contentDescription = lang.t("Pin window on top", "Kiinnitä päällimmäiseksi"),
-                        tint = if (state.desktop.alwaysOnTop) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(18.dp),
+                        imageVector = Icons.Filled.KeyboardArrowDown,
+                        contentDescription = null,
+                        tint = modelAccent,
+                        modifier = Modifier.size(16.dp),
                     )
                 }
-                Spacer(Modifier.width(2.dp))
-            }
 
-            // PC Remote connect / active toggle pill (phone remote client, or remote-to-another-PC)
-            if (!state.desktop.isDesktopApp || isPcMode) {
+                DesktopHeaderChip(
+                    label = lang.t("Usage", "Käyttö"),
+                    active = activeDesktopPanelTab == DesktopPanelTab.USAGE,
+                    onClick = onOpenUsage,
+                    testTag = "nav_usage_button",
+                )
+
+                Spacer(Modifier.weight(1f))
+
+                // Language Pill (EN / FI)
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(Color(0xFF191C24))
+                        .border(1.dp, Color(0xFF2B3140), RoundedCornerShape(10.dp))
+                        .clickable(onClick = onToggleLang)
+                        .padding(horizontal = 9.dp, vertical = 6.dp)
+                        .testTag("language_toggle_button"),
+                ) {
+                    Text(
+                        text = lang.code.uppercase(),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+
+                // Phone Remote Pill (with live dot + client badge)
+                val remRunning = state.desktop.remoteHost.running
+                val remActive = activeDesktopPanelTab == DesktopPanelTab.REMOTE
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (remActive || remRunning) Color(0xFF1D2808) else Color(0xFF191C24))
+                        .border(
+                            width = 1.dp,
+                            color = if (remActive || remRunning) Color(0x88B8FF00) else Color(0xFF2B3140),
+                            shape = RoundedCornerShape(10.dp),
+                        )
+                        .clickable { onOpenDesktopTab(DesktopPanelTab.REMOTE, null) }
+                        .padding(horizontal = 9.dp, vertical = 6.dp)
+                        .testTag("desktop_remote_header_button"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(if (remRunning) MaterialTheme.colorScheme.primary else Color(0xFF646C7C))
+                    )
+                    Text(
+                        text = lang.t("Remote", "Etä"),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (remActive || remRunning) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (remRunning && state.desktop.remoteHost.clientCount > 0) {
+                        Text(
+                            text = "${state.desktop.remoteHost.clientCount}",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontWeight = FontWeight.ExtraBold,
+                            ),
+                            color = Color(0xFF0A0B0E),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(MaterialTheme.colorScheme.primary)
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                        )
+                    }
+                }
+
+                if (state.desktop.isDev || !state.desktop.sharedEdition) {
+                    DesktopHeaderChip(
+                        label = lang.t("Home", "Koti"),
+                        active = activeDesktopPanelTab == DesktopPanelTab.HOME,
+                        onClick = { onOpenDesktopTab(DesktopPanelTab.HOME, null) },
+                        testTag = "desktop_home_header_button",
+                    )
+                }
+
+                DesktopHeaderChip(
+                    label = lang.t("Chats", "Chatit"),
+                    active = activeDesktopPanelTab == DesktopPanelTab.CHATS,
+                    onClick = onOpenChats,
+                    testTag = "nav_chats_button",
+                )
+
+                // Voice Mute Button
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (displayVoiceOn) Color(0xFF191C24) else Color(0xFF2C1218))
+                        .border(
+                            1.dp,
+                            if (displayVoiceOn) Color(0xFF2B3140) else MaterialTheme.colorScheme.error.copy(alpha = 0.55f),
+                            RoundedCornerShape(10.dp),
+                        )
+                        .clickable(onClick = onToggleVoice)
+                        .testTag("voice_toggle_button"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = if (displayVoiceOn) Icons.AutoMirrored.Filled.VolumeUp else Icons.AutoMirrored.Filled.VolumeOff,
+                        contentDescription = lang.t("Toggle voice output", "Ääni päälle/pois"),
+                        tint = if (displayVoiceOn) ext.speaking else MaterialTheme.colorScheme.error,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+
+                DesktopHeaderChip(
+                    label = lang.t("Pin", "Kiinnitä"),
+                    active = state.desktop.alwaysOnTop,
+                    onClick = onToggleDesktopAlwaysOnTop,
+                    testTag = "desktop_pin_on_top_button",
+                )
+
+                DesktopHeaderChip(
+                    label = lang.t("Popup", "Popup"),
+                    active = false,
+                    onClick = onOpenCompactPopup,
+                    testTag = "desktop_open_popup_button",
+                )
+
+                // Settings Gear
+                val settingsActive = activeDesktopPanelTab == DesktopPanelTab.SETTINGS
+                Box(
+                    modifier = Modifier
+                        .size(30.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (settingsActive) Color(0xFF1D2808) else Color(0xFF191C24))
+                        .border(
+                            1.dp,
+                            if (settingsActive) MaterialTheme.colorScheme.primary else Color(0xFF2B3140),
+                            RoundedCornerShape(10.dp),
+                        )
+                        .clickable(onClick = onOpenSettings)
+                        .testTag("nav_settings_button"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Icon(
+                        imageVector = Icons.Outlined.Settings,
+                        contentDescription = lang.t("Settings", "Asetukset"),
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+            }
+        } else {
+            // =========================================================================
+            // ANDROID COMPACT 2-ROW PHONE HEADER
+            // =========================================================================
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(start = 16.dp, end = 8.dp, top = 6.dp, bottom = 2.dp),
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                OrbiCoreCanvas(
+                    state = displayOrb,
+                    size = 30.dp,
+                    rmsLevel = state.rmsLevel,
+                )
+                Spacer(Modifier.width(10.dp))
+                Text(
+                    text = "ORBI",
+                    style = MaterialTheme.typography.titleLarge,
+                    color = MaterialTheme.colorScheme.onBackground,
+                )
+
+                Spacer(Modifier.weight(1f))
+
                 Row(
                     modifier = Modifier
                         .clip(RoundedCornerShape(10.dp))
@@ -262,158 +491,181 @@ fun ChatScreen(
                 }
 
                 Spacer(Modifier.width(6.dp))
-            }
 
-            // Compact Language Pill (FI / EN)
-            Box(
-                modifier = Modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .clickable(onClick = onToggleLang)
-                    .padding(horizontal = 10.dp, vertical = 7.dp)
-                    .testTag("language_toggle_button"),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = lang.code.uppercase(),
-                    style = MaterialTheme.typography.labelSmall,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-            }
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .clickable(onClick = onToggleLang)
+                        .padding(horizontal = 10.dp, vertical = 7.dp)
+                        .testTag("language_toggle_button"),
+                    contentAlignment = Alignment.Center,
+                ) {
+                    Text(
+                        text = lang.code.uppercase(),
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
 
-            IconButton(
-                onClick = onToggleVoice,
-                modifier = Modifier
-                    .size(44.dp)
-                    .testTag("voice_toggle_button"),
-            ) {
-                Icon(
-                    imageVector = if (displayVoiceOn) {
-                        Icons.AutoMirrored.Filled.VolumeUp
-                    } else {
-                        Icons.AutoMirrored.Filled.VolumeOff
-                    },
-                    contentDescription = lang.t("Toggle voice output", "Ääni päälle/pois"),
-                    tint = if (displayVoiceOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
-                    modifier = Modifier.size(20.dp),
-                )
-            }
-
-            if (showNavIconsInHeader) {
                 IconButton(
-                    onClick = onOpenChats,
+                    onClick = onToggleVoice,
                     modifier = Modifier
                         .size(44.dp)
-                        .testTag("nav_chats_button"),
+                        .testTag("voice_toggle_button"),
                 ) {
                     Icon(
-                        imageVector = Icons.Outlined.History,
-                        contentDescription = lang.t("Chats", "Keskustelut"),
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        imageVector = if (displayVoiceOn) {
+                            Icons.AutoMirrored.Filled.VolumeUp
+                        } else {
+                            Icons.AutoMirrored.Filled.VolumeOff
+                        },
+                        contentDescription = lang.t("Toggle voice output", "Ääni päälle/pois"),
+                        tint = if (displayVoiceOn) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
                         modifier = Modifier.size(20.dp),
                     )
                 }
-                IconButton(
-                    onClick = onOpenSettings,
-                    modifier = Modifier
-                        .size(44.dp)
-                        .testTag("nav_settings_button"),
-                ) {
-                    Icon(
-                        imageVector = Icons.Outlined.Settings,
-                        contentDescription = lang.t("Settings", "Asetukset"),
-                        tint = MaterialTheme.colorScheme.primary,
-                        modifier = Modifier.size(20.dp),
-                    )
-                }
-            }
-        }
 
-        // Top Row 2: Uncrowded, always-tappable Model Selector Pill + Usage button
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 6.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            val modelLabel = when {
-                isPcMode -> pc.effectiveModelBadge
-                state.desktop.bridgeConnected && state.desktop.activeModelLabel.isNotBlank() -> state.desktop.activeModelLabel
-                else -> Models.badgeLabel(state.settings.model)
-            }
-            val modelAccent = when {
-                isPcMode -> MaterialTheme.colorScheme.primary
-                state.desktop.bridgeConnected -> when {
-                    state.desktop.activeMode.contains("claude", ignoreCase = true) -> ext.claudeAccent
-                    state.desktop.activeMode.contains("openrouter", ignoreCase = true) -> ext.speaking
-                    state.desktop.activeMode.contains("local", ignoreCase = true) -> MaterialTheme.colorScheme.secondary
-                    else -> MaterialTheme.colorScheme.primary
+                if (showNavIconsInHeader) {
+                    IconButton(
+                        onClick = onOpenChats,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .testTag("nav_chats_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.History,
+                            contentDescription = lang.t("Chats", "Keskustelut"),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
+                    IconButton(
+                        onClick = onOpenSettings,
+                        modifier = Modifier
+                            .size(44.dp)
+                            .testTag("nav_settings_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.Settings,
+                            contentDescription = lang.t("Settings", "Asetukset"),
+                            tint = MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(20.dp),
+                        )
+                    }
                 }
-                else -> providerAccent(state.settings.provider)
             }
+
             Row(
                 modifier = Modifier
-                    .weight(1f, fill = false)
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(MaterialTheme.colorScheme.surfaceVariant)
-                    .border(1.dp, modelAccent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
-                    .clickable(onClick = onOpenModelPicker)
-                    .padding(horizontal = 12.dp, vertical = 9.dp)
-                    .testTag("model_picker_pill"),
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Box(
-                    Modifier
-                        .size(7.dp)
-                        .clip(CircleShape)
-                        .background(modelAccent)
-                )
-                Spacer(Modifier.width(8.dp))
-                Text(
-                    text = modelLabel,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                )
-                Spacer(Modifier.width(4.dp))
-                Icon(
-                    imageVector = Icons.Filled.KeyboardArrowDown,
-                    contentDescription = lang.t("Change model", "Vaihda malli"),
-                    tint = modelAccent,
-                    modifier = Modifier.size(18.dp),
-                )
-            }
-
-            if (showNavIconsInHeader) {
                 Row(
                     modifier = Modifier
+                        .weight(1f, fill = false)
                         .clip(RoundedCornerShape(14.dp))
-                        .background(MaterialTheme.colorScheme.surface)
-                        .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
-                        .clickable(onClick = onOpenUsage)
+                        .background(MaterialTheme.colorScheme.surfaceVariant)
+                        .border(1.dp, modelAccent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                        .clickable(onClick = onOpenModelPicker)
                         .padding(horizontal = 12.dp, vertical = 9.dp)
-                        .testTag("nav_usage_button"),
+                        .testTag("model_picker_pill"),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
                 ) {
-                    Icon(
-                        imageVector = Icons.Outlined.BarChart,
-                        contentDescription = null,
-                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
-                        modifier = Modifier.size(16.dp),
-                    )
+                    Box(Modifier.size(7.dp).clip(CircleShape).background(modelAccent))
+                    Spacer(Modifier.width(8.dp))
                     Text(
-                        text = lang.t("Usage", "Käyttö"),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        text = modelLabel,
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.onSurface,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                     )
+                    Spacer(Modifier.width(4.dp))
+                    Icon(
+                        imageVector = Icons.Filled.KeyboardArrowDown,
+                        contentDescription = lang.t("Change model", "Vaihda malli"),
+                        tint = modelAccent,
+                        modifier = Modifier.size(18.dp),
+                    )
+                }
+
+                if (showNavIconsInHeader) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surface)
+                            .border(1.dp, MaterialTheme.colorScheme.outlineVariant, RoundedCornerShape(14.dp))
+                            .clickable(onClick = onOpenUsage)
+                            .padding(horizontal = 12.dp, vertical = 9.dp)
+                            .testTag("nav_usage_button"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Outlined.BarChart,
+                            contentDescription = null,
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(16.dp),
+                        )
+                        Text(
+                            text = lang.t("Usage", "Käyttö"),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
                 }
             }
         }
 
         HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
+        // Windows Desktop Slim Quick Commands Bar (when chat has turns)
+        if (state.desktop.isDesktopApp && displayTurns.isNotEmpty() && state.desktop.quickItems.isNotEmpty()) {
+            Box(
+                modifier = Modifier.fillMaxWidth(),
+                contentAlignment = Alignment.Center,
+            ) {
+                FlowRow(
+                    modifier = Modifier
+                        .widthIn(max = 1380.dp)
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 6.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    for (q in state.desktop.quickItems) {
+                        val (bg, bd, fg) = desktopQuickColors(q.accent)
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(bg)
+                                .border(1.dp, bd, RoundedCornerShape(999.dp))
+                                .clickable { onQuickCommand(q.cmd) }
+                                .padding(horizontal = 11.dp, vertical = 5.dp),
+                        ) {
+                            Text(q.label, style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold), color = fg)
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color(0xFF12141A))
+                            .border(1.dp, Color(0xFF1E222D), RoundedCornerShape(999.dp))
+                            .clickable { onOpenDesktopTab(DesktopPanelTab.SETTINGS, DesktopSettingsSubTab.QUICK) }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = lang.t("✎ Edit", "✎ Muokkaa"),
+                            style = MaterialTheme.typography.labelSmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        }
 
         // Connected Windows PC Remote Banner
         if (isPcMode) {
@@ -480,13 +732,22 @@ fun ChatScreen(
             }
         }
 
-        // Main Chat / Empty Hero Area (centered reading column for tablets/foldables)
-        Box(
+        val maxColWidth = if (state.desktop.isDesktopApp) 1380.dp else 740.dp
+
+        // Main Chat / Empty Hero Area (responsive scaling up to fullscreen monitors!)
+        BoxWithConstraints(
             modifier = Modifier
                 .weight(1f)
                 .fillMaxWidth(),
             contentAlignment = Alignment.TopCenter,
         ) {
+            val effectiveColWidth = minOf(maxWidth, maxColWidth)
+            val responsiveBubbleMax = if (state.desktop.isDesktopApp) {
+                (effectiveColWidth * 0.88f).coerceIn(360.dp, 1180.dp)
+            } else {
+                (effectiveColWidth * 0.88f).coerceIn(280.dp, 620.dp)
+            }
+
             if (displayTurns.isEmpty()) {
                 if (isPcMode) {
                     PcRemoteEmptyHero(
@@ -496,24 +757,27 @@ fun ChatScreen(
                         lang = lang,
                         onQuickSend = onPcQuickSend,
                         modifier = Modifier
-                            .fillMaxSize()
-                            .widthIn(max = 680.dp),
+                            .widthIn(max = if (state.desktop.isDesktopApp) 960.dp else 680.dp)
+                            .fillMaxSize(),
                     )
                 } else {
                     EmptyHeroState(
                         state = state,
                         onQuickCommand = onQuickCommand,
                         onOpenSettings = onOpenSettings,
+                        onEditDesktopQuick = {
+                            onOpenDesktopTab(DesktopPanelTab.SETTINGS, DesktopSettingsSubTab.QUICK)
+                        },
                         modifier = Modifier
-                            .fillMaxSize()
-                            .widthIn(max = 680.dp),
+                            .widthIn(max = if (state.desktop.isDesktopApp) 960.dp else 680.dp)
+                            .fillMaxSize(),
                     )
                 }
             } else {
                 LazyColumn(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .widthIn(max = 740.dp),
+                        .widthIn(max = maxColWidth)
+                        .fillMaxSize(),
                     state = listState,
                     contentPadding = PaddingValues(horizontal = 16.dp, vertical = 16.dp),
                     verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -528,7 +792,7 @@ fun ChatScreen(
                         MessageBubble(
                             turn = turn,
                             lang = lang,
-                            maxBubbleWidth = if (showNavIconsInHeader) 340.dp else 560.dp,
+                            maxBubbleWidth = responsiveBubbleMax,
                             onSpeak = { onSpeakTurn(turn.text) },
                             askAiPrompt = precedingPrompt,
                             onAskAiInstead = onAskAiInstead,
@@ -542,6 +806,7 @@ fun ChatScreen(
                                 text = state.streamingText,
                                 modelLabel = Models.shortLabel(state.settings.model),
                                 lang = lang,
+                                maxBubbleWidth = responsiveBubbleMax,
                             )
                         }
                     }
@@ -560,8 +825,8 @@ fun ChatScreen(
                     lang = lang,
                     onRespond = onPcRespondConfirm,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .widthIn(max = 740.dp),
+                        .widthIn(max = maxColWidth)
+                        .fillMaxWidth(),
                 )
             }
         } else if (state.desktop.pendingConfirm != null) {
@@ -574,19 +839,30 @@ fun ChatScreen(
                     lang = lang,
                     onRespond = onRespondDesktopConfirm,
                     modifier = Modifier
-                        .fillMaxWidth()
-                        .widthIn(max = 740.dp),
+                        .widthIn(max = maxColWidth)
+                        .fillMaxWidth(),
                 )
             }
         }
 
         // Expandable Live Steps / Busy-Wait Status Pill
-        LiveStepsPill(
-            orb = displayOrb,
-            status = displayStatus,
-            steps = displaySteps,
-            streamingThinking = if (isPcMode) "" else state.streamingThinking,
-        )
+        Box(
+            modifier = Modifier.fillMaxWidth(),
+            contentAlignment = Alignment.Center,
+        ) {
+            LiveStepsPill(
+                orb = displayOrb,
+                status = displayStatus,
+                steps = displaySteps,
+                streamingThinking = if (isPcMode) "" else state.streamingThinking,
+                onOpenStepsPanel = if (state.desktop.isDesktopApp) {
+                    { onOpenDesktopTab(DesktopPanelTab.STEPS, null) }
+                } else null,
+                modifier = Modifier
+                    .widthIn(max = maxColWidth)
+                    .fillMaxWidth(),
+            )
+        }
 
         // Queued follow-up prompts bar
         Box(
@@ -598,8 +874,8 @@ fun ChatScreen(
                 lang = lang,
                 onRemove = onRemoveQueuedPrompt,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 740.dp),
+                    .widthIn(max = maxColWidth)
+                    .fillMaxWidth(),
             )
         }
 
@@ -625,8 +901,8 @@ fun ChatScreen(
                 onTalkStart = onTalkStart,
                 onTalkEnd = onTalkEnd,
                 modifier = Modifier
-                    .fillMaxWidth()
-                    .widthIn(max = 740.dp),
+                    .widthIn(max = maxColWidth)
+                    .fillMaxWidth(),
             )
         }
     }
@@ -733,6 +1009,7 @@ private fun EmptyHeroState(
     state: OrbiUiState,
     onQuickCommand: (String) -> Unit,
     onOpenSettings: () -> Unit,
+    onEditDesktopQuick: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
 ) {
     val lang = state.lang
@@ -789,7 +1066,7 @@ private fun EmptyHeroState(
             modifier = Modifier.widthIn(max = 360.dp),
         )
 
-        if (!state.hasActiveProviderKey) {
+        if (!state.hasActiveProviderKey && !state.desktop.isDesktopApp) {
             Spacer(Modifier.height(20.dp))
             Row(
                 modifier = Modifier
@@ -862,38 +1139,76 @@ private fun EmptyHeroState(
             horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            quickChips.forEachIndexed { idx, cmd ->
-                val borderCol = when {
-                    cmd.isCustom -> MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
-                    cmd.useCount > 0 && idx < 3 -> MaterialTheme.colorScheme.primary.copy(alpha = 0.32f)
-                    else -> MaterialTheme.colorScheme.outline
-                }
-                Row(
-                    modifier = Modifier
-                        .clip(RoundedCornerShape(14.dp))
-                        .background(MaterialTheme.colorScheme.surface)
-                        .border(1.dp, borderCol, RoundedCornerShape(14.dp))
-                        .clickable { onQuickCommand(cmd.prompt) }
-                        .padding(horizontal = 14.dp, vertical = 10.dp)
-                        .testTag("quick_chip_$idx"),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                ) {
-                    if (cmd.isCustom) {
-                        Icon(
-                            imageVector = Icons.Filled.Bolt,
-                            contentDescription = null,
-                            tint = MaterialTheme.colorScheme.primary,
-                            modifier = Modifier.size(14.dp),
+            if (state.desktop.isDesktopApp && state.desktop.quickItems.isNotEmpty()) {
+                for (q in state.desktop.quickItems) {
+                    val (bg, bd, fg) = desktopQuickColors(q.accent)
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(bg)
+                            .border(1.dp, bd, RoundedCornerShape(999.dp))
+                            .clickable { onQuickCommand(q.cmd) }
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = q.label,
+                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                            color = fg,
                         )
                     }
-                    Text(
-                        text = cmd.label,
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                    )
+                }
+                if (onEditDesktopQuick != null) {
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(999.dp))
+                            .background(Color(0xFF12141A))
+                            .border(1.dp, Color(0xFF1E222D), RoundedCornerShape(999.dp))
+                            .clickable(onClick = onEditDesktopQuick)
+                            .padding(horizontal = 12.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        Text(
+                            text = lang.t("✎ Edit", "✎ Muokkaa"),
+                            style = MaterialTheme.typography.labelMedium,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            } else {
+                quickChips.forEachIndexed { idx, cmd ->
+                    val borderCol = when {
+                        cmd.isCustom -> MaterialTheme.colorScheme.primary.copy(alpha = 0.55f)
+                        cmd.useCount > 0 && idx < 3 -> MaterialTheme.colorScheme.primary.copy(alpha = 0.32f)
+                        else -> MaterialTheme.colorScheme.outline
+                    }
+                    Row(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(MaterialTheme.colorScheme.surface)
+                            .border(1.dp, borderCol, RoundedCornerShape(14.dp))
+                            .clickable { onQuickCommand(cmd.prompt) }
+                            .padding(horizontal = 14.dp, vertical = 10.dp)
+                            .testTag("quick_chip_$idx"),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    ) {
+                        if (cmd.isCustom) {
+                            Icon(
+                                imageVector = Icons.Filled.Bolt,
+                                contentDescription = null,
+                                tint = MaterialTheme.colorScheme.primary,
+                                modifier = Modifier.size(14.dp),
+                            )
+                        }
+                        Text(
+                            text = cmd.label,
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.onSurface,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                        )
+                    }
                 }
             }
         }
@@ -1094,6 +1409,7 @@ private fun StreamingAssistantBubble(
     text: String,
     modelLabel: String,
     lang: Lang,
+    maxBubbleWidth: Dp = 340.dp,
 ) {
     val ext = OrbiThemeTokens.extended
     Column(
@@ -1104,7 +1420,7 @@ private fun StreamingAssistantBubble(
     ) {
         Box(
             modifier = Modifier
-                .widthIn(max = 340.dp)
+                .widthIn(max = maxBubbleWidth)
                 .clip(
                     RoundedCornerShape(
                         topStart = 20.dp,
@@ -1271,6 +1587,19 @@ private fun ComposerDock(
                     modifier = Modifier
                         .fillMaxWidth()
                         .onFocusChanged { inputFocused = it.isFocused }
+                        .onPreviewKeyEvent { keyEvent ->
+                            if (keyEvent.type == KeyEventType.KeyDown &&
+                                (keyEvent.key == Key.Enter || keyEvent.key == Key.NumPadEnter) &&
+                                !keyEvent.isShiftPressed
+                            ) {
+                                if (state.draft.isNotBlank() || state.pendingAttachments.isNotEmpty()) {
+                                    onSendDraft()
+                                }
+                                true
+                            } else {
+                                false
+                            }
+                        }
                         .testTag("chat_draft_input"),
                     maxLines = 6,
                     textStyle = MaterialTheme.typography.bodyLarge.copy(
@@ -1644,4 +1973,41 @@ private fun DesktopHostConfirmBanner(
             }
         }
     }
+}
+
+@Composable
+private fun DesktopHeaderChip(
+    label: String,
+    active: Boolean,
+    onClick: () -> Unit,
+    testTag: String,
+) {
+    Box(
+        modifier = Modifier
+            .clip(RoundedCornerShape(10.dp))
+            .background(if (active) Color(0xFF1D2808) else Color(0xFF191C24))
+            .border(
+                width = 1.dp,
+                color = if (active) Color(0x8CB8FF00) else Color(0xFF2B3140),
+                shape = RoundedCornerShape(10.dp),
+            )
+            .clickable(onClick = onClick)
+            .padding(horizontal = 10.dp, vertical = 6.dp)
+            .testTag(testTag),
+        contentAlignment = Alignment.Center,
+    ) {
+        Text(
+            text = label,
+            style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+            color = if (active) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            maxLines = 1,
+        )
+    }
+}
+
+private fun desktopQuickColors(accent: String): Triple<Color, Color, Color> = when (accent.lowercase()) {
+    "lime" -> Triple(Color(0xFF1D2808), Color(0x80B8FF00), Color(0xFFB8FF00))
+    "amber" -> Triple(Color(0xFF2B2009), Color(0x80FFB020), Color(0xFFFFB020))
+    "cyan" -> Triple(Color(0xFF0B2230), Color(0x8038BDF8), Color(0xFF38BDF8))
+    else -> Triple(Color(0xFF12141A), Color(0xFF2B3140), Color(0xFFF1F3F7))
 }

@@ -343,6 +343,7 @@ fun LiveStepsPill(
     steps: List<LiveStep>,
     modifier: Modifier = Modifier,
     streamingThinking: String = "",
+    onOpenStepsPanel: (() -> Unit)? = null,
 ) {
     val ext = OrbiThemeTokens.extended
     var expanded by remember { mutableStateOf(true) }
@@ -417,6 +418,18 @@ fun LiveStepsPill(
                         contentDescription = null,
                         tint = statusColor,
                         modifier = Modifier.size(16.dp),
+                    )
+                }
+                if (onOpenStepsPanel != null) {
+                    Text(
+                        text = "↗",
+                        style = MaterialTheme.typography.labelMedium,
+                        color = statusColor,
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(6.dp))
+                            .clickable(onClick = onOpenStepsPanel)
+                            .padding(horizontal = 4.dp, vertical = 1.dp)
+                            .testTag("open_steps_side_panel_button"),
                     )
                 }
             }

@@ -11,9 +11,6 @@ interface OrbiController {
     fun refreshPlatformStatus()
     fun updateSettings(settings: Settings)
     fun saveKey(provider: Provider, value: String, index: Int = 1)
-    fun saveVertexServiceAccountJson(rawJson: String)
-    fun importVertexServiceAccountRef(ref: String)
-    fun testVertexCredentials()
     fun resetMonthlyCreditCounter()
     fun testGeminiKeyAndFetchModels(index: Int = 0)
     fun fetchLiveProviderModels(provider: Provider)
@@ -104,4 +101,17 @@ interface OrbiController {
     fun desktopRefreshUsage() {}
     fun desktopSavePopupChat() {}
     fun desktopDiscardPopupChat() {}
+    fun desktopOpenCompactPopup() {}
+    fun desktopOpenExternalUrl(url: String) {}
+    fun desktopSaveQuickItems(items: List<DesktopQuickItem>) {}
+    fun desktopRefreshLocalAi() {}
+    fun desktopInstallLocalAi(model: String) {}
+    fun desktopCancelLocalAi() {}
+    fun desktopDeleteLocalAi(model: String) {}
+    fun desktopRefreshHome() {}
+    fun desktopControlHome(action: String, target: String = "all", brightness: Int? = null) {}
+    fun desktopDiscoverHomeGateway() {}
+    fun desktopPairHomeGateway(ip: String, code: String) {}
+    fun desktopAddCustomApp(name: String, target: String) {}
+    fun desktopRemoveCustomApp(name: String) {}
 }

@@ -3,7 +3,6 @@ package com.example.orbi.desktop
 import com.example.orbi.core.Lang
 import com.example.orbi.core.Models
 import com.example.orbi.core.Provider
-import com.example.orbi.core.VertexAuth
 import com.example.orbi.data.RemoteSessionStore
 import com.example.orbi.data.Settings
 import com.sun.jna.platform.win32.Crypt32Util
@@ -46,8 +45,6 @@ class DesktopPrefsStore(private val dataDir: File) : RemoteSessionStore {
             handsFreeConfirm = obj.optBoolean("hands_free_confirm", false),
             reopenLastChat = obj.optBoolean("reopen_last_chat", true),
             speechRate = obj.optDouble("speech_rate", 1.0).toFloat().coerceIn(0.6f, 1.8f),
-            claudeUseVertex = obj.optBoolean("claude_use_vertex", false),
-            vertexRegion = VertexAuth.sanitizeRegion(obj.optString("vertex_region", "global")),
             monthlyCreditBudgetUsd = obj.optDouble("monthly_credit_budget_usd", 40.0).toFloat().coerceIn(5f, 500f),
             enforceCreditCap = obj.optBoolean("enforce_credit_cap", true),
             autoFallbackToFreeOnCap = obj.optBoolean("auto_fallback_free_on_cap", true),
@@ -76,8 +73,6 @@ class DesktopPrefsStore(private val dataDir: File) : RemoteSessionStore {
             put("hands_free_confirm", s.handsFreeConfirm)
             put("reopen_last_chat", s.reopenLastChat)
             put("speech_rate", s.speechRate.toDouble())
-            put("claude_use_vertex", s.claudeUseVertex)
-            put("vertex_region", VertexAuth.sanitizeRegion(s.vertexRegion))
             put("monthly_credit_budget_usd", s.monthlyCreditBudgetUsd.toDouble())
             put("enforce_credit_cap", s.enforceCreditCap)
             put("auto_fallback_free_on_cap", s.autoFallbackToFreeOnCap)
@@ -133,20 +128,6 @@ class DesktopPrefsStore(private val dataDir: File) : RemoteSessionStore {
         val k = getKey(provider, index)
         if (k.length < 8) return if (k.isNotEmpty()) "••••" else null
         return "${k.take(5)}…${k.takeLast(4)}"
-    }
-
-    fun getVertexJson(): String = getSecret("vertex_service_account_json").trim()
-
-    fun setVertexJson(rawJson: String) {
-        VertexAuth.clearTokenCache()
-        setSecret("vertex_service_account_json", rawJson.trim())
-    }
-
-    fun hasVertexJson(): Boolean = getVertexJson().isNotEmpty()
-
-    fun vertexPreview(): String? {
-        val raw = getVertexJson()
-        return if (raw.isEmpty()) null else VertexAuth.previewSummary(raw)
     }
 
     private fun slot(provider: Provider, index: Int): String =

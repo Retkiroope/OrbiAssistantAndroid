@@ -6,6 +6,7 @@ import com.example.orbi.data.Settings
 import com.example.orbi.remote.PcRemoteJsonParser
 import com.example.orbi.remote.PcRemoteUiState
 import com.example.orbi.remote.PcRemoteUrlParser
+import com.example.orbi.ui.QrMatrixEncoder
 import com.example.ui.theme.OrbiTypography
 import org.json.JSONArray
 import org.json.JSONObject
@@ -165,6 +166,17 @@ class DesktopModuleTest {
             val sseSnap = snapshotFuture.get(5, TimeUnit.SECONDS)
             assertTrue("Initial SSE snapshot must have ok=true", sseSnap.optBoolean("ok", false))
             assertEquals(2, sseSnap.optInt("api", 0))
+            assertTrue("DEV edition must report isDev=true on Timi's PC", sseSnap.optBoolean("isDev", false))
+
+            val qr = QrMatrixEncoder.encode("http://192.168.1.25:8765/#pin=654321")
+            assertTrue("QR matrix must encode valid finder/version size", qr.size >= 25 && qr[0][0] && qr[0][6])
+
+            val quickItems = bridge.fetchQuickItems()
+            assertNotNull("Desktop quick_items endpoint must return JSONArray", quickItems)
+            val localAi = bridge.fetchLocalAiStatus(false)
+            assertTrue("Local AI status must include model field", localAi.has("model"))
+            val homeObj = bridge.fetchHomeLights()
+            assertTrue("Home lights endpoint must return ok boolean", homeObj.has("ok"))
 
             // 5. Close bridge and verify child Python process terminates cleanly within 5s (zero orphan processes)
             bridge.shutdown()

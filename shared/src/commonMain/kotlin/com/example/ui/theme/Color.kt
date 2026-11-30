@@ -4,11 +4,11 @@ import androidx.compose.ui.graphics.Color
 
 // Orbi Tactile Nocturne Palette — Obsidian depth + Electric Lime precision
 val ObsidianBg = Color(0xFF0A0B0E)
-val ObsidianSurface = Color(0xFF12141A)
-val ObsidianSurfaceHigh = Color(0xFF191C24)
-val ObsidianSurfaceHighest = Color(0xFF222631)
-val ObsidianOutline = Color(0xFF2B3140)
-val ObsidianOutlineSubtle = Color(0xFF1E222D)
+val ObsidianSurface = Color(0xFF151821)
+val ObsidianSurfaceHigh = Color(0xFF1D2230)
+val ObsidianSurfaceHighest = Color(0xFF262C3D)
+val ObsidianOutline = Color(0xFF3E475B)
+val ObsidianOutlineSubtle = Color(0xFF2B3244)
 
 val ElectricLime = Color(0xFFB8FF00)
 val ElectricLimeDim = Color(0xFF8CC700)
@@ -24,6 +24,6 @@ val LuminousCyanContainer = Color(0xFF0B2230)
 val SoftCoral = Color(0xFFFF5A6E)
 val SoftCoralContainer = Color(0xFF2C1218)
 
-val TextPrimary = Color(0xFFF1F3F7)
-val TextSecondary = Color(0xFF969EAE)
-val TextTertiary = Color(0xFF646C7C)
+val TextPrimary = Color(0xFFF3F5F9)
+val TextSecondary = Color(0xFFB4BCCF)
+val TextTertiary = Color(0xFF8B94A8)

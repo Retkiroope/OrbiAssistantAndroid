@@ -176,7 +176,7 @@ fun ModelPickerSheet(
                         Provider.LOCAL -> state.settings.localAiEnabled && state.localLlm.hasAnyModel
                         Provider.GEMINI -> if (state.settings.freeOnly) state.hasGeminiKey1 else (state.hasGeminiKey2 || state.hasGeminiKey1)
                         Provider.OPENROUTER -> state.hasOpenRouterKey
-                        Provider.CLAUDE -> state.hasClaudeKey || state.hasVertexAccount
+                        Provider.CLAUDE -> state.hasClaudeKey
                     }
                     Box(
                         modifier = Modifier
@@ -219,7 +219,7 @@ fun ModelPickerSheet(
                 Provider.LOCAL -> state.settings.localAiEnabled && state.localLlm.hasAnyModel
                 Provider.GEMINI -> if (state.settings.freeOnly) state.hasGeminiKey1 else (state.hasGeminiKey2 || state.hasGeminiKey1)
                 Provider.OPENROUTER -> state.hasOpenRouterKey
-                Provider.CLAUDE -> state.hasClaudeKey || state.hasVertexAccount
+                Provider.CLAUDE -> state.hasClaudeKey
             }
 
             if (!providerHasKey) {
@@ -272,8 +272,8 @@ fun ModelPickerSheet(
                                 "Ei OpenRouter-avainta — lisää ilmainen avain Asetuksissa (openrouter.ai)",
                             )
                             else -> lang.t(
-                                "No Claude key or Vertex AI account yet — tap to set up in Settings → Keys",
-                                "Ei Claude-avainta tai Vertex AI -tiliä — lisää Asetukset → Avaimet",
+                                "No Claude API key yet — tap to set up in Settings → Keys",
+                                "Ei Claude API -avainta — lisää Asetukset → Avaimet",
                             )
                         },
                         style = MaterialTheme.typography.bodySmall,
@@ -345,19 +345,11 @@ fun ModelPickerSheet(
                         .padding(horizontal = 10.dp, vertical = 5.dp),
                 )
             } else if (selectedTab == Provider.CLAUDE) {
-                val claudeRouteBadge = if (state.isClaudeUsingVertex) {
-                    lang.t(
-                        "Active: Vertex AI · Google Ultra credits (${state.settings.vertexRegion})",
-                        "Käytössä: Vertex AI · Google Ultra -krediitit (${state.settings.vertexRegion})",
-                    )
-                } else {
-                    lang.t(
+                Text(
+                    text = lang.t(
                         "Active: Anthropic Direct API (separate from Claude Pro)",
                         "Käytössä: Anthropic suora API (erillinen Claude Pro -tilauksesta)",
-                    )
-                }
-                Text(
-                    text = claudeRouteBadge,
+                    ),
                     style = MaterialTheme.typography.labelSmall,
                     color = OrbiThemeTokens.extended.claudeAccent,
                     modifier = Modifier

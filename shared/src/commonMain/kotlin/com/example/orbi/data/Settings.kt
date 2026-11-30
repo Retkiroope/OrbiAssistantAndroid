@@ -24,8 +24,6 @@ data class Settings(
     val handsFreeConfirm: Boolean = false,
     val reopenLastChat: Boolean = true,
     val speechRate: Float = 1.0f,
-    val claudeUseVertex: Boolean = false,
-    val vertexRegion: String = "global",
     val monthlyCreditBudgetUsd: Float = 40f,
     val enforceCreditCap: Boolean = true,
     val autoFallbackToFreeOnCap: Boolean = true,

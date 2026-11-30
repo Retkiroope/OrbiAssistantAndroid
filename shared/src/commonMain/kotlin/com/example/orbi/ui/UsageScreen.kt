@@ -131,11 +131,7 @@ fun UsageScreen(
                                     "Google AI Studio ($keyTag) · ${s.model}"
                                 }
                                 Provider.OPENROUTER -> "OpenRouter (Free Tier) · ${s.model}"
-                                Provider.CLAUDE -> if (state.isClaudeUsingVertex) {
-                                    "Vertex AI (${s.vertexRegion}) · ${s.model}"
-                                } else {
-                                    "Anthropic Direct · ${s.model}"
-                                }
+                                Provider.CLAUDE -> "Anthropic Direct · ${s.model}"
                             },
                             style = MaterialTheme.typography.bodySmall.copy(fontFamily = JetBrainsMonoFontFamily),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
@@ -255,11 +251,7 @@ fun UsageScreen(
                     Button(
                         onClick = {
                             val url = when (s.provider) {
-                                Provider.CLAUDE -> if (state.isClaudeUsingVertex) {
-                                    "https://console.cloud.google.com/billing"
-                                } else {
-                                    "https://console.anthropic.com"
-                                }
+                                Provider.CLAUDE -> "https://console.anthropic.com"
                                 Provider.OPENROUTER -> "https://openrouter.ai/keys"
                                 else -> "https://aistudio.google.com/rate-limit"
                             }
@@ -276,7 +268,7 @@ fun UsageScreen(
                     ) {
                         Text(
                             when (s.provider) {
-                                Provider.CLAUDE -> if (state.isClaudeUsingVertex) "Vertex Billing ↗" else "Claude Console ↗"
+                                Provider.CLAUDE -> "Claude Console ↗"
                                 Provider.OPENROUTER -> "OpenRouter ↗"
                                 else -> "AI Studio Limits ↗"
                             }

@@ -1,33 +1,23 @@
 package com.example.orbi.ui
 
 import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInHorizontally
+import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
-import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.filled.BarChart
-import androidx.compose.material.icons.filled.ChatBubble
-import androidx.compose.material.icons.filled.History
-import androidx.compose.material.icons.filled.Settings
-import androidx.compose.material.icons.outlined.BarChart
-import androidx.compose.material.icons.outlined.ChatBubbleOutline
-import androidx.compose.material.icons.outlined.History
-import androidx.compose.material.icons.outlined.Settings
-import androidx.compose.material3.Icon
+import androidx.compose.foundation.layout.width
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.NavigationRail
-import androidx.compose.material3.NavigationRailItem
-import androidx.compose.material3.NavigationRailItemDefaults
-import androidx.compose.material3.Text
-import androidx.compose.material3.VerticalDivider
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
@@ -36,6 +26,11 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.input.key.Key
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.key
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.unit.dp
 import com.example.orbi.OrbiController
 import com.example.orbi.core.Provider
@@ -51,14 +46,36 @@ fun OrbiApp(
     val state by vm.uiState.collectAsState()
     val pc = state.pcRemote
     val isPcMode = pc.isActive
+    val isDesktopApp = state.desktop.isDesktopApp
     val isDesktopBridge = !isPcMode && state.desktop.bridgeConnected && state.desktop.modes.isNotEmpty()
     val lang = if (isPcMode) pc.lang else state.lang
+
+    // Android phone navigation
     var destination by remember { mutableStateOf(OrbiDestination.CHAT) }
+
+    // Windows Desktop right-side split panel state (chat always remains visible on the left!)
+    var sideOpen by remember { mutableStateOf(false) }
+    var sideTab by remember { mutableStateOf(DesktopPanelTab.SETTINGS) }
+    var settingsSubTab by remember { mutableStateOf(DesktopSettingsSubTab.GENERAL) }
+
     var showModelSheet by remember { mutableStateOf(false) }
     var showDesktopModelSheet by remember { mutableStateOf(false) }
     var showPcConnectSheet by remember { mutableStateOf(false) }
     var showPcModelSheet by remember { mutableStateOf(false) }
     var showPcChatsSheet by remember { mutableStateOf(false) }
+
+    fun toggleDesktopPanel(tab: DesktopPanelTab, sub: DesktopSettingsSubTab? = null) {
+        if (sub != null) {
+            settingsSubTab = sub
+            sideTab = tab
+            sideOpen = true
+        } else if (sideOpen && sideTab == tab) {
+            sideOpen = false
+        } else {
+            sideTab = tab
+            sideOpen = true
+        }
+    }
 
     LaunchedEffect(state.openChatNonce) {
         if (state.openChatNonce > 0) {
@@ -68,210 +85,285 @@ fun OrbiApp(
 
     LaunchedEffect(state.desktop.requestedDestinationNonce) {
         if (state.desktop.requestedDestinationNonce > 0) {
-            when (state.desktop.requestedDestination) {
-                "settings" -> destination = OrbiDestination.SETTINGS
-                "chats" -> destination = OrbiDestination.CHATS
-                "usage" -> destination = OrbiDestination.USAGE
-                "chat" -> destination = OrbiDestination.CHAT
+            val req = state.desktop.requestedDestination.orEmpty()
+            if (isDesktopApp) {
+                when (req) {
+                    "settings" -> {
+                        sideTab = DesktopPanelTab.SETTINGS
+                        sideOpen = true
+                    }
+                    "settings_ai" -> {
+                        settingsSubTab = DesktopSettingsSubTab.AI
+                        sideTab = DesktopPanelTab.SETTINGS
+                        sideOpen = true
+                    }
+                    "settings_voice" -> {
+                        settingsSubTab = DesktopSettingsSubTab.VOICE
+                        sideTab = DesktopPanelTab.SETTINGS
+                        sideOpen = true
+                    }
+                    "settings_quick" -> {
+                        settingsSubTab = DesktopSettingsSubTab.QUICK
+                        sideTab = DesktopPanelTab.SETTINGS
+                        sideOpen = true
+                    }
+                    "chats" -> {
+                        sideTab = DesktopPanelTab.CHATS
+                        sideOpen = true
+                    }
+                    "usage" -> {
+                        sideTab = DesktopPanelTab.USAGE
+                        sideOpen = true
+                    }
+                    "steps" -> {
+                        sideTab = DesktopPanelTab.STEPS
+                        sideOpen = true
+                    }
+                    "home" -> {
+                        sideTab = DesktopPanelTab.HOME
+                        sideOpen = true
+                    }
+                    "remote" -> {
+                        sideTab = DesktopPanelTab.REMOTE
+                        sideOpen = true
+                    }
+                    "close_panel", "chat" -> {
+                        sideOpen = false
+                    }
+                }
+            } else {
+                when (req) {
+                    "settings" -> destination = OrbiDestination.SETTINGS
+                    "chats" -> destination = OrbiDestination.CHATS
+                    "usage" -> destination = OrbiDestination.USAGE
+                    "chat" -> destination = OrbiDestination.CHAT
+                }
             }
         }
     }
 
-    PlatformBackHandler(enabled = destination != OrbiDestination.CHAT) {
-        destination = OrbiDestination.CHAT
+    PlatformBackHandler(enabled = if (isDesktopApp) sideOpen else destination != OrbiDestination.CHAT) {
+        if (isDesktopApp) sideOpen = false else destination = OrbiDestination.CHAT
     }
 
-    BoxWithConstraints(
+    Box(
         modifier = Modifier
             .fillMaxSize()
             .background(MaterialTheme.colorScheme.background)
-            .statusBarsPadding(),
-    ) {
-        val useRail = maxWidth >= 640.dp
-
-        Row(modifier = Modifier.fillMaxSize()) {
-            if (useRail) {
-                NavigationRail(
-                    containerColor = MaterialTheme.colorScheme.surface,
-                    modifier = Modifier.fillMaxHeight(),
-                ) {
-                    val items = listOf(
-                        Triple(OrbiDestination.CHAT, lang.t("Chat", "Chat"), Icons.Filled.ChatBubble to Icons.Outlined.ChatBubbleOutline),
-                        Triple(OrbiDestination.CHATS, lang.t("History", "Historia"), Icons.Filled.History to Icons.Outlined.History),
-                        Triple(OrbiDestination.USAGE, lang.t("Usage", "Käyttö"), Icons.Filled.BarChart to Icons.Outlined.BarChart),
-                        Triple(OrbiDestination.SETTINGS, lang.t("Settings", "Asetukset"), Icons.Filled.Settings to Icons.Outlined.Settings),
-                    )
-                    for ((dest, label, icons) in items) {
-                        val selected = destination == dest
-                        NavigationRailItem(
-                            selected = selected,
-                            onClick = {
-                                if (dest == OrbiDestination.CHATS) {
-                                    if (isPcMode) {
-                                        showPcChatsSheet = true
-                                        return@NavigationRailItem
-                                    }
-                                    vm.refreshChats()
-                                }
-                                if (dest == OrbiDestination.USAGE) vm.desktopRefreshUsage()
-                                if (dest == OrbiDestination.SETTINGS) vm.refreshPlatformStatus()
-                                destination = dest
-                            },
-                            icon = {
-                                Icon(
-                                    imageVector = if (selected) icons.first else icons.second,
-                                    contentDescription = label,
-                                )
-                            },
-                            label = { Text(label, style = MaterialTheme.typography.labelSmall) },
-                            colors = NavigationRailItemDefaults.colors(
-                                selectedIconColor = MaterialTheme.colorScheme.primary,
-                                selectedTextColor = MaterialTheme.colorScheme.primary,
-                                indicatorColor = MaterialTheme.colorScheme.primaryContainer,
-                                unselectedIconColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                                unselectedTextColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                            ),
-                            modifier = Modifier.padding(vertical = 4.dp),
-                        )
-                    }
+            .statusBarsPadding()
+            .onPreviewKeyEvent { ev ->
+                if (isDesktopApp && sideOpen && ev.type == KeyEventType.KeyDown && ev.key == Key.Escape) {
+                    sideOpen = false
+                    true
+                } else {
+                    false
                 }
-                VerticalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            },
+    ) {
+        if (isDesktopApp) {
+            // =========================================================================
+            // WINDOWS MAIN APP SPLIT COCKPIT: Wide Responsive Chat + Right Side Panel
+            // =========================================================================
+            Row(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(if (sideOpen) 8.dp else 0.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
+                    ChatScreen(
+                        state = state,
+                        showNavIconsInHeader = true,
+                        activeDesktopPanelTab = if (sideOpen) sideTab else null,
+                        withMic = withMic,
+                        onUpdateDraft = vm::updateDraft,
+                        onAddAttachmentRefs = vm::addAttachmentRefs,
+                        onRemoveAttachment = vm::removePendingAttachment,
+                        onReplaceDraftWord = vm::replaceDraftWord,
+                        onUndoAutoFixedWord = vm::undoAutoFixedWord,
+                        onCancelTimer = vm::cancelTimer,
+                        onRemoveQueuedPrompt = vm::removeQueuedPrompt,
+                        onSendDraft = vm::sendDraft,
+                        onQuickCommand = { vm.send(it, spoken = false) },
+                        onAskAiInstead = vm::askAiInstead,
+                        onNewChat = vm::newChat,
+                        onStop = vm::stop,
+                        onTalkStart = vm::talkStart,
+                        onTalkEnd = vm::talkEnd,
+                        onSpeakTurn = vm::speakTurn,
+                        onToggleLang = vm::toggleLang,
+                        onToggleVoice = vm::toggleVoice,
+                        onDismissLearned = vm::clearLearnedBanner,
+                        onOpenModelPicker = {
+                            if (isDesktopBridge) showDesktopModelSheet = true else showModelSheet = true
+                        },
+                        onOpenChats = { toggleDesktopPanel(DesktopPanelTab.CHATS) },
+                        onOpenUsage = { toggleDesktopPanel(DesktopPanelTab.USAGE) },
+                        onOpenSettings = { toggleDesktopPanel(DesktopPanelTab.SETTINGS) },
+                        onOpenDesktopTab = { tab, sub -> toggleDesktopPanel(tab, sub) },
+                        onOpenCompactPopup = vm::desktopOpenCompactPopup,
+                        onOpenPcRemote = { toggleDesktopPanel(DesktopPanelTab.REMOTE) },
+                        onPcReconnect = { vm.pcReconnectSaved() },
+                        onPcDisconnect = vm::pcDisconnect,
+                        onPcRespondConfirm = vm::pcRespondConfirm,
+                        onPcQuickSend = vm::pcSendMessage,
+                        onToggleDesktopAlwaysOnTop = vm::desktopToggleAlwaysOnTop,
+                        onRespondDesktopConfirm = vm::desktopRespondConfirm,
+                    )
+                }
+
+                AnimatedVisibility(
+                    visible = sideOpen,
+                    enter = slideInHorizontally(tween(180)) { it / 2 } + fadeIn(tween(140)),
+                    exit = slideOutHorizontally(tween(150)) { it / 2 } + fadeOut(tween(100)),
+                ) {
+                    DesktopSidePanel(
+                        state = state,
+                        controller = vm,
+                        activeTab = sideTab,
+                        settingsSubTab = settingsSubTab,
+                        onSelectTab = { sideTab = it },
+                        onSelectSettingsSubTab = { settingsSubTab = it },
+                        onOpenModelPicker = {
+                            if (isDesktopBridge) showDesktopModelSheet = true else showModelSheet = true
+                        },
+                        onClose = { sideOpen = false },
+                        modifier = Modifier
+                            .width(480.dp)
+                            .fillMaxHeight(),
+                    )
+                }
             }
+        } else {
+            // =========================================================================
+            // ANDROID PHONE NAVIGATION (Full-screen destinations)
+            // =========================================================================
+            AnimatedContent(
+                targetState = destination,
+                transitionSpec = { fadeIn() togetherWith fadeOut() },
+                label = "orbi_android_nav",
+                modifier = Modifier.fillMaxSize(),
+            ) { current ->
+                when (current) {
+                    OrbiDestination.CHAT -> ChatScreen(
+                        state = state,
+                        showNavIconsInHeader = true,
+                        withMic = withMic,
+                        onUpdateDraft = vm::updateDraft,
+                        onAddAttachmentRefs = vm::addAttachmentRefs,
+                        onRemoveAttachment = vm::removePendingAttachment,
+                        onReplaceDraftWord = vm::replaceDraftWord,
+                        onUndoAutoFixedWord = vm::undoAutoFixedWord,
+                        onCancelTimer = { timerId ->
+                            if (isPcMode) {
+                                val label = pc.timers.firstOrNull { it.id == timerId }?.cancelLabel ?: timerId
+                                vm.pcCancelTimer(label)
+                            } else {
+                                vm.cancelTimer(timerId)
+                            }
+                        },
+                        onRemoveQueuedPrompt = { queueId ->
+                            if (isPcMode) {
+                                val idx = queueId.removePrefix("pc_q_").toIntOrNull()
+                                if (idx != null) vm.pcRemoveQueueItem(idx)
+                            } else {
+                                vm.removeQueuedPrompt(queueId)
+                            }
+                        },
+                        onSendDraft = vm::sendDraft,
+                        onQuickCommand = { vm.send(it, spoken = false) },
+                        onAskAiInstead = vm::askAiInstead,
+                        onNewChat = { if (isPcMode) vm.pcNewChat() else vm.newChat() },
+                        onStop = vm::stop,
+                        onTalkStart = vm::talkStart,
+                        onTalkEnd = vm::talkEnd,
+                        onSpeakTurn = { text -> if (isPcMode) vm.pcSpeak(text) else vm.speakTurn(text) },
+                        onToggleLang = { if (isPcMode) vm.pcToggleLanguage() else vm.toggleLang() },
+                        onToggleVoice = { if (isPcMode) vm.pcToggleMute() else vm.toggleVoice() },
+                        onDismissLearned = vm::clearLearnedBanner,
+                        onOpenModelPicker = {
+                            when {
+                                isPcMode -> showPcModelSheet = true
+                                else -> showModelSheet = true
+                            }
+                        },
+                        onOpenChats = {
+                            if (isPcMode) {
+                                showPcChatsSheet = true
+                            } else {
+                                vm.refreshChats()
+                                destination = OrbiDestination.CHATS
+                            }
+                        },
+                        onOpenUsage = {
+                            destination = OrbiDestination.USAGE
+                        },
+                        onOpenSettings = {
+                            vm.refreshPlatformStatus()
+                            destination = OrbiDestination.SETTINGS
+                        },
+                        onOpenPcRemote = {
+                            vm.pcClearFeedback()
+                            showPcConnectSheet = true
+                        },
+                        onPcReconnect = { vm.pcReconnectSaved() },
+                        onPcDisconnect = vm::pcDisconnect,
+                        onPcRespondConfirm = vm::pcRespondConfirm,
+                        onPcQuickSend = vm::pcSendMessage,
+                        onToggleDesktopAlwaysOnTop = vm::desktopToggleAlwaysOnTop,
+                        onRespondDesktopConfirm = vm::desktopRespondConfirm,
+                    )
 
-            Box(modifier = Modifier.weight(1f).fillMaxHeight()) {
-                AnimatedContent(
-                    targetState = destination,
-                    transitionSpec = { fadeIn() togetherWith fadeOut() },
-                    label = "orbi_nav",
-                ) { current ->
-                    when (current) {
-                        OrbiDestination.CHAT -> ChatScreen(
-                            state = state,
-                            showNavIconsInHeader = !useRail,
-                            withMic = withMic,
-                            onUpdateDraft = vm::updateDraft,
-                            onAddAttachmentRefs = vm::addAttachmentRefs,
-                            onRemoveAttachment = vm::removePendingAttachment,
-                            onReplaceDraftWord = vm::replaceDraftWord,
-                            onUndoAutoFixedWord = vm::undoAutoFixedWord,
-                            onCancelTimer = { timerId ->
-                                if (isPcMode) {
-                                    val label = pc.timers.firstOrNull { it.id == timerId }?.cancelLabel ?: timerId
-                                    vm.pcCancelTimer(label)
-                                } else {
-                                    vm.cancelTimer(timerId)
-                                }
-                            },
-                            onRemoveQueuedPrompt = { queueId ->
-                                if (isPcMode) {
-                                    val idx = queueId.removePrefix("pc_q_").toIntOrNull()
-                                    if (idx != null) vm.pcRemoveQueueItem(idx)
-                                } else {
-                                    vm.removeQueuedPrompt(queueId)
-                                }
-                            },
-                            onSendDraft = vm::sendDraft,
-                            onQuickCommand = { vm.send(it, spoken = false) },
-                            onAskAiInstead = vm::askAiInstead,
-                            onNewChat = { if (isPcMode) vm.pcNewChat() else vm.newChat() },
-                            onStop = vm::stop,
-                            onTalkStart = vm::talkStart,
-                            onTalkEnd = vm::talkEnd,
-                            onSpeakTurn = { text -> if (isPcMode) vm.pcSpeak(text) else vm.speakTurn(text) },
-                            onToggleLang = { if (isPcMode) vm.pcToggleLanguage() else vm.toggleLang() },
-                            onToggleVoice = { if (isPcMode) vm.pcToggleMute() else vm.toggleVoice() },
-                            onDismissLearned = vm::clearLearnedBanner,
-                            onOpenModelPicker = {
-                                when {
-                                    isPcMode -> showPcModelSheet = true
-                                    isDesktopBridge -> showDesktopModelSheet = true
-                                    else -> showModelSheet = true
-                                }
-                            },
-                            onOpenChats = {
-                                if (isPcMode) {
-                                    showPcChatsSheet = true
-                                } else {
-                                    vm.refreshChats()
-                                    destination = OrbiDestination.CHATS
-                                }
-                            },
-                            onOpenUsage = {
-                                vm.desktopRefreshUsage()
-                                destination = OrbiDestination.USAGE
-                            },
-                            onOpenSettings = {
-                                vm.refreshPlatformStatus()
-                                destination = OrbiDestination.SETTINGS
-                            },
-                            onOpenPcRemote = {
-                                vm.pcClearFeedback()
-                                showPcConnectSheet = true
-                            },
-                            onPcReconnect = { vm.pcReconnectSaved() },
-                            onPcDisconnect = vm::pcDisconnect,
-                            onPcRespondConfirm = vm::pcRespondConfirm,
-                            onPcQuickSend = vm::pcSendMessage,
-                            onToggleDesktopAlwaysOnTop = vm::desktopToggleAlwaysOnTop,
-                            onRespondDesktopConfirm = vm::desktopRespondConfirm,
-                        )
+                    OrbiDestination.CHATS -> ChatsScreen(
+                        state = state,
+                        showBack = true,
+                        onOpenChat = vm::openChat,
+                        onDeleteChat = vm::deleteChat,
+                        onNewChat = vm::newChat,
+                        onBack = { destination = OrbiDestination.CHAT },
+                    )
 
-                        OrbiDestination.CHATS -> ChatsScreen(
-                            state = state,
-                            showBack = !useRail,
-                            onOpenChat = vm::openChat,
-                            onDeleteChat = vm::deleteChat,
-                            onNewChat = vm::newChat,
-                            onBack = { destination = OrbiDestination.CHAT },
-                        )
+                    OrbiDestination.USAGE -> UsageScreen(
+                        state = state,
+                        showBack = true,
+                        onUpdateSettings = vm::updateSettings,
+                        onResetMonthCounter = vm::resetMonthlyCreditCounter,
+                        onNewChat = vm::newChat,
+                        onBack = { destination = OrbiDestination.CHAT },
+                    )
 
-                        OrbiDestination.USAGE -> UsageScreen(
-                            state = state,
-                            showBack = !useRail,
-                            onUpdateSettings = vm::updateSettings,
-                            onResetMonthCounter = vm::resetMonthlyCreditCounter,
-                            onNewChat = vm::newChat,
-                            onBack = { destination = OrbiDestination.CHAT },
-                        )
-
-                        OrbiDestination.SETTINGS -> SettingsScreen(
-                            state = state,
-                            controller = vm,
-                            showBack = !useRail,
-                            onUpdateSettings = vm::updateSettings,
-                            onSaveKey = vm::saveKey,
-                            onSaveVertexJson = vm::saveVertexServiceAccountJson,
-                            onImportVertexRef = vm::importVertexServiceAccountRef,
-                            onTestVertex = vm::testVertexCredentials,
-                            onTestGeminiKey = { vm.testGeminiKeyAndFetchModels() },
-                            onOpenModelPicker = {
-                                if (isDesktopBridge) showDesktopModelSheet = true else showModelSheet = true
-                            },
-                            onTestVoice = vm::testVoice,
-                            onAddNote = vm::addManualNote,
-                            onRemoveNote = vm::removeNote,
-                            onAddSpeechRule = vm::addSpeechRule,
-                            onRemoveSpeechRule = vm::removeSpeechRule,
-                            onSaveCustomCommand = vm::saveCustomCommand,
-                            onRemoveCustomCommand = vm::removeCustomCommand,
-                            onRunCustomCommand = { trigger ->
-                                destination = OrbiDestination.CHAT
-                                vm.send(trigger, spoken = false)
-                            },
-                            onSetLocalAiEnabled = vm::setLocalAiEnabled,
-                            onSelectLocalModel = { modelId ->
-                                vm.pickModel(Provider.LOCAL, modelId)
-                            },
-                            onDownloadLocalModel = vm::downloadLocalModel,
-                            onCancelLocalDownload = vm::cancelLocalDownload,
-                            onImportLocalModelRef = vm::importLocalModelRef,
-                            onDeleteLocalModel = vm::deleteLocalModel,
-                            onUnloadLocalModel = vm::unloadLocalModel,
-                            onOpenAccessibilitySettings = vm::openAccessibilitySettings,
-                            onTestOrRequestOverlay = vm::testOrRequestOverlay,
-                            onBack = { destination = OrbiDestination.CHAT },
-                        )
-                    }
+                    OrbiDestination.SETTINGS -> SettingsScreen(
+                        state = state,
+                        controller = vm,
+                        showBack = true,
+                        onUpdateSettings = vm::updateSettings,
+                        onSaveKey = vm::saveKey,
+                        onTestGeminiKey = { vm.testGeminiKeyAndFetchModels() },
+                        onOpenModelPicker = { showModelSheet = true },
+                        onTestVoice = vm::testVoice,
+                        onAddNote = vm::addManualNote,
+                        onRemoveNote = vm::removeNote,
+                        onAddSpeechRule = vm::addSpeechRule,
+                        onRemoveSpeechRule = vm::removeSpeechRule,
+                        onSaveCustomCommand = vm::saveCustomCommand,
+                        onRemoveCustomCommand = vm::removeCustomCommand,
+                        onRunCustomCommand = { trigger ->
+                            destination = OrbiDestination.CHAT
+                            vm.send(trigger, spoken = false)
+                        },
+                        onSetLocalAiEnabled = vm::setLocalAiEnabled,
+                        onSelectLocalModel = { modelId ->
+                            vm.pickModel(Provider.LOCAL, modelId)
+                        },
+                        onDownloadLocalModel = vm::downloadLocalModel,
+                        onCancelLocalDownload = vm::cancelLocalDownload,
+                        onImportLocalModelRef = vm::importLocalModelRef,
+                        onDeleteLocalModel = vm::deleteLocalModel,
+                        onUnloadLocalModel = vm::unloadLocalModel,
+                        onOpenAccessibilitySettings = vm::openAccessibilitySettings,
+                        onTestOrRequestOverlay = vm::testOrRequestOverlay,
+                        onBack = { destination = OrbiDestination.CHAT },
+                    )
                 }
             }
         }
@@ -285,7 +377,13 @@ fun OrbiApp(
             onFetchLiveModels = vm::fetchLiveProviderModels,
             onOpenSettings = {
                 vm.refreshPlatformStatus()
-                destination = OrbiDestination.SETTINGS
+                if (isDesktopApp) {
+                    settingsSubTab = DesktopSettingsSubTab.AI
+                    sideTab = DesktopPanelTab.SETTINGS
+                    sideOpen = true
+                } else {
+                    destination = OrbiDestination.SETTINGS
+                }
             },
             onDismiss = { showModelSheet = false },
         )
@@ -347,9 +445,15 @@ fun OrbiApp(
             pc = pc,
             lang = lang,
             onRefresh = vm::pcRefreshSavedChats,
-            onNewChat = vm::pcNewChat,
-            onOpenChat = vm::pcOpenSavedChat,
+            onOpenChat = { id ->
+                vm.pcOpenSavedChat(id)
+                showPcChatsSheet = false
+            },
             onDeleteChat = vm::pcDeleteSavedChat,
+            onNewChat = {
+                vm.pcNewChat()
+                showPcChatsSheet = false
+            },
             onDismiss = { showPcChatsSheet = false },
         )
     }

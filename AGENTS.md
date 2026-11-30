@@ -46,6 +46,8 @@ $env:PATH = "$env:JAVA_HOME\bin;$env:PATH"
 - **Run Windows Desktop App:** `..\orbi\Start Orbi Compose.bat` (or `.\gradlew.bat :desktop:run`)
 - **Run Desktop Unit + Live IPC Smoke Tests:** `.\gradlew.bat :desktop:test`
 - **Assemble Android Debug APK:** `.\gradlew.bat :app:assembleDebug` -> `app\build\outputs\apk\debug\app-debug.apk`
+- **Verify Android R8 Release Shrink (AI Studio parity):** `.\gradlew.bat :app:minifyReleaseWithR8`
+  - **Mandatory AI Studio / GitHub Rule:** Always keep `compileSdk { version = release(36) { minorApiLevel = 1 } }` (`jetbrainsCompose = "1.10.3"`), never touch `signingConfigs` in `app/build.gradle.kts`, and **increment `versionCode` + `versionName` in `app/build.gradle.kts` on every Android push to GitHub** so Google AI Studio compiles and installs the exact new APK cleanly over previous builds.
 - **Run Android Unit Tests:** `.\gradlew.bat :app:testDebugUnitTest`
 - **Install & Check Logs on Connected Phone (ADB):**
   - `adb install -r app\build\outputs\apk\debug\app-debug.apk`

@@ -19,12 +19,6 @@ class OrbiViewModel(private val app: Application) : AndroidViewModel(app), OrbiC
     override fun refreshPlatformStatus() = engine.refreshPlatformStatus()
     override fun updateSettings(settings: Settings) = engine.updateSettings(settings)
     override fun saveKey(provider: Provider, value: String, index: Int) = engine.saveKey(provider, value, index)
-    override fun saveVertexServiceAccountJson(rawJson: String) = engine.saveVertexServiceAccountJson(rawJson)
-    fun importVertexServiceAccountUri(uri: Uri) = engine.importVertexServiceAccountUri(uri)
-    override fun importVertexServiceAccountRef(ref: String) {
-        runCatching { engine.importVertexServiceAccountUri(Uri.parse(ref)) }
-    }
-    override fun testVertexCredentials() = engine.testVertexCredentials()
     override fun resetMonthlyCreditCounter() = engine.resetMonthlyCreditCounter()
     override fun testGeminiKeyAndFetchModels(index: Int) = engine.testGeminiKeyAndFetchModels(index)
     override fun fetchLiveProviderModels(provider: Provider) = engine.fetchLiveProviderModels(provider)

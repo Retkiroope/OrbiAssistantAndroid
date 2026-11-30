@@ -46,6 +46,102 @@ data class DesktopKeyInfo(
     val masked: String = "",
 )
 
+data class DesktopQuickItem(
+    val id: String = UUID.randomUUID().toString(),
+    val label: String,
+    val cmd: String,
+    val accent: String = "neutral", // neutral | lime | amber | cyan
+)
+
+data class DesktopStepItem(
+    val id: String,
+    val desc: String,
+    val cmd: String = "",
+    val detail: String = "",
+    val result: String = "",
+    val status: String = "running", // running | done | error | skipped
+    val durationSec: Double = 0.0,
+)
+
+data class DesktopLocalAiModelOption(
+    val id: String,
+    val name: String,
+    val desc: String,
+)
+
+data class DesktopLocalAiState(
+    val installed: Boolean = false,
+    val running: Boolean = false,
+    val modelReady: Boolean = false,
+    val enabled: Boolean = false,
+    val smartRouting: Boolean = true,
+    val installing: Boolean = false,
+    val progress: Int = 0,
+    val stage: String = "",
+    val message: String = "",
+    val error: String = "",
+    val model: String = "qwen2.5:3b",
+    val installedModels: List<String> = emptyList(),
+    val recommended: List<DesktopLocalAiModelOption> = emptyList(),
+)
+
+data class DesktopHomeGroup(
+    val id: String,
+    val name: String,
+    val on: Boolean,
+)
+
+data class DesktopHomeLight(
+    val id: String,
+    val name: String,
+    val on: Boolean,
+    val brightness: Int? = null,
+)
+
+data class DesktopHomeState(
+    val loaded: Boolean = false,
+    val ok: Boolean = false,
+    val paired: Boolean = false,
+    val error: String = "",
+    val groups: List<DesktopHomeGroup> = emptyList(),
+    val lights: List<DesktopHomeLight> = emptyList(),
+    val pairing: Boolean = false,
+    val pairMessage: String = "",
+    val discoveredIp: String = "",
+)
+
+data class DesktopPlanWindow(
+    val key: String,
+    val usedPct: Int,
+    val resetsAt: String = "",
+)
+
+data class DesktopProviderModelStat(
+    val model: String,
+    val requests: Int,
+    val tokens: Long,
+    val limitedNote: String = "",
+)
+
+data class DesktopUsageDetail(
+    val loaded: Boolean = false,
+    val todayTotalReqs: Int = 0,
+    val todayTotalTokens: Long = 0L,
+    val proSeenAt: String = "",
+    val claudeProWindows: List<DesktopPlanWindow> = emptyList(),
+    val antigravityTodayReqs: Int = 0,
+    val antigravityTodayTokens: Long = 0L,
+    val antigravityModels: List<DesktopProviderModelStat> = emptyList(),
+    val geminiResetAt: String = "",
+    val geminiModels: List<DesktopProviderModelStat> = emptyList(),
+    val openCodeTodayReqs: Int = 0,
+    val openCodeModels: List<DesktopProviderModelStat> = emptyList(),
+    val claudeTotalReqs: Int = 0,
+    val claudeTodayUsd: Double = 0.0,
+    val claudeMonthUsd: Double = 0.0,
+    val claudeAllUsd: Double = 0.0,
+)
+
 data class DesktopRemoteHostStatus(
     val running: Boolean = false,
     val url: String = "",
@@ -69,13 +165,32 @@ data class DesktopPendingConfirm(
 
 data class DesktopHostState(
     val isDesktopApp: Boolean = false,
+    val isDev: Boolean = false,
+    val sharedEdition: Boolean = false,
+    val version: String = "1.5.0",
     val bridgeConnected: Boolean = false,
     val bridgeStatus: String = "",
     val alwaysOnTop: Boolean = false,
     val startWithWindows: Boolean = false,
     val startMinimized: Boolean = false,
-    val popupWhenMinimized: Boolean = true,
-    val talkKey: String = "F8",
+    val popupOnBackground: Boolean = true,
+    val popupWhenMinimized: Boolean = false,
+    val smartModelSuggest: Boolean = true,
+    val customInstructions: String = "",
+    val googleSearchGrounding: Boolean = false,
+    val urlContext: Boolean = false,
+    val mediaResolution: String = "default",
+    val safetyLevel: String = "default",
+    val maxOutputTokens: Int = 0,
+    val shellAccess: Boolean = false,
+    val alwaysAllowList: List<String> = emptyList(),
+    val customApps: Map<String, String> = emptyMap(),
+    val quickItems: List<DesktopQuickItem> = emptyList(),
+    val detailedSteps: List<DesktopStepItem> = emptyList(),
+    val localAi: DesktopLocalAiState = DesktopLocalAiState(),
+    val home: DesktopHomeState = DesktopHomeState(),
+    val usageDetail: DesktopUsageDetail = DesktopUsageDetail(),
+    val talkKey: String = "Right Ctrl",
     val capturingKey: Boolean = false,
     val micName: String = "",
     val voiceAvailable: Boolean = true,
@@ -84,6 +199,7 @@ data class DesktopHostState(
     val windowsKeys: Map<String, DesktopKeyInfo> = emptyMap(),
     val keyFeedback: String? = null,
     val keyFeedbackOk: Boolean? = null,
+    val keyFeedbackMode: String? = null,
     val remoteHost: DesktopRemoteHostStatus = DesktopRemoteHostStatus(),
     val modes: List<PcRemoteModeOption> = emptyList(),
     val activeMode: String = "",
@@ -95,10 +211,13 @@ data class DesktopHostState(
     val ephemeralHasTurns: Boolean = false,
     val requestedDestination: String? = null,
     val requestedDestinationNonce: Int = 0,
+    val requestedSideTab: String? = null,
+    val requestedSideTabNonce: Int = 0,
 )
 
 data class OrbiUiState(
     val settings: Settings = Settings(),
+    val appVersionLabel: String = "2.0.2",
     val turns: List<Turn> = emptyList(),
     val draft: String = "",
     val draftFromSpeech: Boolean = false,
@@ -134,18 +253,13 @@ data class OrbiUiState(
     val hasGeminiKey2: Boolean = false,
     val hasOpenRouterKey: Boolean = false,
     val hasClaudeKey: Boolean = false,
-    val hasVertexAccount: Boolean = false,
     val geminiKey1Preview: String? = null,
     val geminiKey2Preview: String? = null,
     val openRouterKeyPreview: String? = null,
     val claudeKeyPreview: String? = null,
-    val vertexProjectPreview: String? = null,
     val keyTestBusy: Boolean = false,
     val keyTestMessage: String? = null,
     val keyTestOk: Boolean? = null,
-    val vertexTestBusy: Boolean = false,
-    val vertexTestMessage: String? = null,
-    val vertexTestOk: Boolean? = null,
     val monthlyCredits: MonthlyCreditSnapshot = MonthlyCreditSnapshot(),
     val discoveredGeminiModels: List<String> = emptyList(),
     val discoveredOpenRouterFreeModels: List<String> = emptyList(),
@@ -162,10 +276,8 @@ data class OrbiUiState(
     val lang: Lang get() = settings.lang
     val isBusy: Boolean get() = orb == OrbState.THINKING
     val hasAnyAiKey: Boolean
-        get() = hasGeminiKey1 || hasGeminiKey2 || hasOpenRouterKey || hasClaudeKey || hasVertexAccount ||
+        get() = hasGeminiKey1 || hasGeminiKey2 || hasOpenRouterKey || hasClaudeKey ||
             desktop.windowsKeys.values.any { it.has }
-    val isClaudeUsingVertex: Boolean
-        get() = (settings.claudeUseVertex && hasVertexAccount) || (!hasClaudeKey && hasVertexAccount)
     val hasActiveProviderKey: Boolean
         get() = when {
             desktop.bridgeConnected -> true
@@ -174,7 +286,7 @@ data class OrbiUiState(
             settings.provider == Provider.LOCAL -> settings.localAiEnabled && (localLlm.isDownloaded(settings.localModel) || localLlm.hasAnyModel)
             settings.provider == Provider.GEMINI -> if (settings.freeOnly) hasGeminiKey1 else (hasGeminiKey2 || hasGeminiKey1)
             settings.provider == Provider.OPENROUTER -> hasOpenRouterKey
-            settings.provider == Provider.CLAUDE -> if (settings.claudeUseVertex) hasVertexAccount else (hasClaudeKey || hasVertexAccount)
+            settings.provider == Provider.CLAUDE -> hasClaudeKey
             else -> false
         }
 }

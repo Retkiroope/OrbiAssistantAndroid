@@ -1,10 +1,20 @@
 package com.example.orbi.desktop
 
 import com.example.orbi.ActiveTimer
+import com.example.orbi.DesktopHomeGroup
+import com.example.orbi.DesktopHomeLight
+import com.example.orbi.DesktopHomeState
 import com.example.orbi.DesktopHostState
 import com.example.orbi.DesktopKeyInfo
+import com.example.orbi.DesktopLocalAiModelOption
+import com.example.orbi.DesktopLocalAiState
 import com.example.orbi.DesktopPendingConfirm
+import com.example.orbi.DesktopPlanWindow
+import com.example.orbi.DesktopProviderModelStat
+import com.example.orbi.DesktopQuickItem
 import com.example.orbi.DesktopRemoteHostStatus
+import com.example.orbi.DesktopStepItem
+import com.example.orbi.DesktopUsageDetail
 import com.example.orbi.LiveStep
 import com.example.orbi.OrbState
 import com.example.orbi.OrbiController
@@ -34,8 +44,6 @@ import com.example.orbi.core.SpeechLearner
 import com.example.orbi.core.ToolRunner
 import com.example.orbi.core.Turn
 import com.example.orbi.core.UsageBucket
-import com.example.orbi.core.VertexAuth
-import com.example.orbi.core.VertexConfig
 import com.example.orbi.core.VoiceText
 import com.example.orbi.core.WordToken
 import com.example.orbi.data.Settings
@@ -74,6 +82,7 @@ import kotlin.random.Random
 class DesktopOrbiController(
     explicitOrbiDir: String? = null,
     private val onRequestRestoreMain: () -> Unit = {},
+    private val onRequestCompactPopup: () -> Unit = {},
     private val onRequestQuit: () -> Unit = {},
 ) : OrbiController {
 
@@ -117,12 +126,10 @@ class DesktopOrbiController(
             hasGeminiKey2 = prefs.hasKey(Provider.GEMINI, 2),
             hasOpenRouterKey = prefs.hasKey(Provider.OPENROUTER, 1),
             hasClaudeKey = prefs.hasKey(Provider.CLAUDE, 1),
-            hasVertexAccount = prefs.hasVertexJson(),
             geminiKey1Preview = prefs.maskedPreview(Provider.GEMINI, 1),
             geminiKey2Preview = prefs.maskedPreview(Provider.GEMINI, 2),
             openRouterKeyPreview = prefs.maskedPreview(Provider.OPENROUTER, 1),
             claudeKeyPreview = prefs.maskedPreview(Provider.CLAUDE, 1),
-            vertexProjectPreview = prefs.vertexPreview(),
             monthlyCredits = creditMonitor.load(),
             pcRemote = pcRemoteManager.state.value,
             desktop = DesktopHostState(
@@ -197,6 +204,14 @@ class DesktopOrbiController(
             val chatsArr = bridge.fetchChats()
             applyBridgeSavedChats(chatsArr)
         }
+        runCatching {
+            val qArr = bridge.fetchQuickItems()
+            if (qArr.length() > 0) applyBridgeQuickItems(qArr)
+        }
+        runCatching {
+            val locObj = bridge.fetchLocalAiStatus(false)
+            if (locObj.length() > 0) applyBridgeLocalAiStatus(locObj)
+        }
     }
 
     private fun startHostSseLoop() {
@@ -250,27 +265,41 @@ class DesktopOrbiController(
                 _uiState.update { prev ->
                     val parsed = parseBridgeMessage(msgObj, prev.turns.size) ?: return@update prev
                     val existingIdx = prev.turns.indexOfLast { it.id == parsed.id }
-                    val nextTurns = if (existingIdx >= 0) {
-                        prev.turns.toMutableList().apply { set(existingIdx, parsed) }
-                    } else {
-                        prev.turns + parsed
+                    val pendingIdx = if (existingIdx < 0 && parsed.role == "user") {
+                        prev.turns.indexOfFirst {
+                            it.id.startsWith("pending_") &&
+                                it.role == "user" &&
+                                it.text.trim() == parsed.text.trim()
+                        }
+                    } else -1
+                    val nextTurns = when {
+                        existingIdx >= 0 -> prev.turns.toMutableList().apply { set(existingIdx, parsed) }
+                        pendingIdx >= 0 -> prev.turns.toMutableList().apply { set(pendingIdx, parsed) }
+                        else -> prev.turns + parsed
                     }
                     prev.copy(
                         turns = nextTurns,
                         streamingText = "",
                         streamingThinking = "",
                         currentAssistAnswer = if (parsed.role == "assistant") parsed.text else prev.currentAssistAnswer,
-                        sessionRequests = if (parsed.role == "user") prev.sessionRequests + 1 else prev.sessionRequests,
-                        sessionTokens = prev.sessionTokens + (parsed.text.length / 4),
+                        sessionRequests = if (parsed.role == "user" && pendingIdx < 0 && existingIdx < 0) prev.sessionRequests + 1 else prev.sessionRequests,
+                        sessionTokens = prev.sessionTokens + if (pendingIdx < 0) (parsed.text.length / 4) else 0,
                     )
                 }
             }
 
             "step" -> {
+                val inner = obj.optJSONObject("event") ?: obj
                 val step = PcRemoteJsonParser.parseStepEvent(obj, _uiState.value.liveSteps.size) ?: return
                 val label = step.displayLabel()
-                val isFinish = step.type.lowercase() in setOf("done", "complete", "completed", "ok", "error", "fail", "failed")
+                val rawType = step.type.lowercase()
+                val isFinish = rawType in setOf("done", "complete", "completed", "ok", "error", "fail", "failed")
+                val isErr = rawType in setOf("error", "fail", "failed")
                 val isGenericDone = isFinish && step.name.isBlank() && step.desc.equals("Completed", ignoreCase = true)
+                val cmdStr = inner.optString("cmd", "")
+                val detailStr = inner.optString("detail", "")
+                val resultStr = inner.optString("result", "")
+
                 _uiState.update { prev ->
                     val list = prev.liveSteps.toMutableList()
                     if (isGenericDone) {
@@ -286,8 +315,51 @@ class DesktopOrbiController(
                     } else if (list.lastOrNull()?.label != label) {
                         list.add(LiveStep(label = label, startedAtMs = step.startedAtMs))
                     }
+
+                    val detList = prev.desktop.detailedSteps.toMutableList()
+                    if (rawType == "start") {
+                        for (i in detList.indices) {
+                            if (detList[i].status == "running") {
+                                detList[i] = detList[i].copy(status = "done")
+                            }
+                        }
+                        detList.add(
+                            DesktopStepItem(
+                                id = "ds_${System.nanoTime()}_${detList.size}",
+                                desc = inner.optString("desc", inner.optString("name", label)).ifBlank { label },
+                                cmd = cmdStr,
+                                detail = detailStr,
+                                result = resultStr,
+                                status = "running",
+                            )
+                        )
+                    } else if (rawType == "skipped") {
+                        detList.add(
+                            DesktopStepItem(
+                                id = "ds_${System.nanoTime()}_${detList.size}",
+                                desc = inner.optString("desc", label).ifBlank { label },
+                                cmd = cmdStr,
+                                detail = detailStr,
+                                result = resultStr,
+                                status = "skipped",
+                            )
+                        )
+                    } else if (detList.isNotEmpty()) {
+                        val last = detList.last()
+                        detList[detList.lastIndex] = last.copy(
+                            status = if (isErr) "error" else "done",
+                            detail = detailStr.ifBlank { last.detail },
+                            result = resultStr.ifBlank { last.result },
+                            durationSec = step.durationSec ?: last.durationSec,
+                        )
+                    }
+
                     val nextStatus = if (isGenericDone && list.isNotEmpty()) list.last().label else label
-                    prev.copy(liveSteps = list.takeLast(12), status = nextStatus)
+                    prev.copy(
+                        liveSteps = list.takeLast(12),
+                        status = nextStatus,
+                        desktop = prev.desktop.copy(detailedSteps = detList.takeLast(50)),
+                    )
                 }
             }
 
@@ -391,15 +463,7 @@ class DesktopOrbiController(
 
             "local_ai" -> {
                 val st = obj.optJSONObject("status") ?: obj
-                val detail = st.optString(
-                    "message",
-                    st.optString("detail", st.optString("error", st.optString("status", ""))),
-                )
-                _uiState.update { prev ->
-                    prev.copy(
-                        localLlm = prev.localLlm.copy(statusMessage = detail.takeIf { it.isNotBlank() }),
-                    )
-                }
+                applyBridgeLocalAiStatus(st)
             }
 
             "popup", "ui_action" -> {
@@ -414,6 +478,7 @@ class DesktopOrbiController(
                                 streamingThinking = "",
                                 currentAssistAnswer = null,
                                 openChatNonce = it.openChatNonce + 1,
+                                desktop = it.desktop.copy(detailedSteps = emptyList()),
                             )
                         }
                     }
@@ -425,43 +490,28 @@ class DesktopOrbiController(
                         prefs.alwaysOnTop = false
                         _uiState.update { it.copy(desktop = it.desktop.copy(alwaysOnTop = false)) }
                     }
-                    act.startsWith("settings") -> {
-                        refreshPlatformStatus()
+                    act == "popup" -> {
+                        scope.launch(Dispatchers.Main) { onRequestCompactPopup() }
+                    }
+                    act in setOf(
+                        "settings", "settings_ai", "settings_voice", "settings_quick",
+                        "chats", "usage", "steps", "home", "remote", "close_panel",
+                    ) -> {
+                        if (act.startsWith("settings")) refreshPlatformStatus()
+                        if (act == "chats") refreshChats()
+                        if (act == "usage") desktopRefreshUsage()
+                        if (act == "home") desktopRefreshHome()
                         _uiState.update {
                             it.copy(
                                 desktop = it.desktop.copy(
-                                    requestedDestination = "settings",
+                                    requestedDestination = act,
                                     requestedDestinationNonce = it.desktop.requestedDestinationNonce + 1,
                                 )
                             )
                         }
                         scope.launch(Dispatchers.Main) { onRequestRestoreMain() }
                     }
-                    act == "chats" -> {
-                        refreshChats()
-                        _uiState.update {
-                            it.copy(
-                                desktop = it.desktop.copy(
-                                    requestedDestination = "chats",
-                                    requestedDestinationNonce = it.desktop.requestedDestinationNonce + 1,
-                                )
-                            )
-                        }
-                        scope.launch(Dispatchers.Main) { onRequestRestoreMain() }
-                    }
-                    act == "usage" -> {
-                        desktopRefreshUsage()
-                        _uiState.update {
-                            it.copy(
-                                desktop = it.desktop.copy(
-                                    requestedDestination = "usage",
-                                    requestedDestinationNonce = it.desktop.requestedDestinationNonce + 1,
-                                )
-                            )
-                        }
-                        scope.launch(Dispatchers.Main) { onRequestRestoreMain() }
-                    }
-                    act == "open_main" || act == "restore" || act == "chat" -> {
+                    act == "open_main" || act == "restore" || act == "chat" || act == "close_popup" -> {
                         _uiState.update {
                             it.copy(
                                 desktop = it.desktop.copy(
@@ -495,6 +545,7 @@ class DesktopOrbiController(
         } else _uiState.value.queuedPrompts
         val quickArr = obj.optJSONArray("quick")
         val quickCmds = if (quickArr != null) {
+            applyBridgeQuickItems(quickArr)
             val parsedQuick = PcRemoteJsonParser.parseQuick(quickArr)
             parsedQuick.mapIndexed { idx, item ->
                 QuickCommand(
@@ -577,6 +628,8 @@ class DesktopOrbiController(
         val talkKey = obj.optString("talkKey", _uiState.value.desktop.talkKey)
         val mic = obj.optString("mic", _uiState.value.desktop.micName)
         val voiceAvail = obj.optBoolean("voiceAvailable", _uiState.value.desktop.voiceAvailable)
+        val isDevVal = if (obj.has("isDev")) obj.optBoolean("isDev", false) else _uiState.value.desktop.isDev
+        val ver = obj.optString("version", _uiState.value.desktop.version)
 
         _uiState.update { prev ->
             prev.copy(
@@ -585,6 +638,8 @@ class DesktopOrbiController(
                     voiceOn = !muted,
                 ),
                 desktop = prev.desktop.copy(
+                    isDev = isDevVal,
+                    version = ver.ifBlank { prev.desktop.version },
                     activeMode = mode,
                     modes = modes,
                     activeModelId = model,
@@ -606,11 +661,40 @@ class DesktopOrbiController(
         val freeOnly = obj.optBoolean("free_only", _uiState.value.settings.freeOnly)
         val startWin = obj.optBoolean("start_with_windows", false)
         val startMin = obj.optBoolean("start_minimized", false)
-        val popupMin = obj.optBoolean("popup_when_minimized", true)
+        val popupBg = obj.optBoolean("popup_on_background", true)
+        val popupMin = obj.optBoolean("popup_when_minimized", false)
+        val smartSuggest = obj.optBoolean("smart_model_suggest", true)
+        val customInstructions = obj.optString("custom_instructions", _uiState.value.desktop.customInstructions)
+        val googleSearchGrounding = obj.optBoolean("google_search_grounding", _uiState.value.desktop.googleSearchGrounding)
+        val urlContext = obj.optBoolean("url_context", _uiState.value.desktop.urlContext)
+        val mediaResolution = obj.optString("media_resolution", _uiState.value.desktop.mediaResolution).ifBlank { "default" }
+        val safetyLevel = obj.optString("safety_level", _uiState.value.desktop.safetyLevel).ifBlank { "default" }
+        val maxOutputTokens = obj.optInt("max_output_tokens", _uiState.value.desktop.maxOutputTokens).coerceAtLeast(0)
+        val sharedEd = obj.optBoolean("shared_edition", false)
+        val shellAcc = obj.optBoolean("shell_access", false)
         val permMode = obj.optString("permission_mode", "ask_once")
         val talkKey = obj.optString("talkKey", _uiState.value.desktop.talkKey)
         val mic = obj.optString("mic", _uiState.value.desktop.micName)
+        val ver = obj.optString("version", _uiState.value.desktop.version)
 
+        val alwaysAllow = buildList {
+            val arr = obj.optJSONArray("always_allow")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val s = arr.optString(i).trim()
+                    if (s.isNotEmpty()) add(s)
+                }
+            }
+        }
+        val appsMap = linkedMapOf<String, String>()
+        obj.optJSONObject("apps")?.let { aObj ->
+            val iter = aObj.keys()
+            while (iter.hasNext()) {
+                val k = iter.next()
+                val v = aObj.optString(k, "").trim()
+                if (k.isNotBlank() && v.isNotBlank()) appsMap[k] = v
+            }
+        }
         val folders = buildList {
             val arr = obj.optJSONArray("project_folders")
             if (arr != null) {
@@ -620,6 +704,7 @@ class DesktopOrbiController(
                 }
             }
         }
+        val hasNotesField = obj.has("notes")
         val notes = buildList {
             val arr = obj.optJSONArray("notes")
             if (arr != null) {
@@ -644,9 +729,11 @@ class DesktopOrbiController(
             }
         }
 
+        obj.optJSONObject("local_ai")?.let(::applyBridgeLocalAiStatus)
+
         _uiState.update { prev ->
             prev.copy(
-                notes = if (notes.isNotEmpty()) notes else prev.notes,
+                notes = if (hasNotesField) notes else prev.notes,
                 settings = prev.settings.copy(
                     speechRate = rate,
                     reviewSpeech = reviewSpeech,
@@ -655,15 +742,152 @@ class DesktopOrbiController(
                     freeOnly = freeOnly,
                 ),
                 desktop = prev.desktop.copy(
+                    isDev = !sharedEd,
+                    sharedEdition = sharedEd,
+                    version = ver.ifBlank { prev.desktop.version },
                     startWithWindows = startWin,
                     startMinimized = startMin,
+                    popupOnBackground = popupBg,
                     popupWhenMinimized = popupMin,
+                    smartModelSuggest = smartSuggest,
+                    customInstructions = customInstructions,
+                    googleSearchGrounding = googleSearchGrounding,
+                    urlContext = urlContext,
+                    mediaResolution = mediaResolution,
+                    safetyLevel = safetyLevel,
+                    maxOutputTokens = maxOutputTokens,
+                    shellAccess = shellAcc,
+                    alwaysAllowList = alwaysAllow,
+                    customApps = appsMap,
                     permissionMode = permMode,
                     talkKey = talkKey.ifBlank { prev.desktop.talkKey },
                     micName = mic,
                     trustedFolders = folders,
                     windowsKeys = keysMap,
                 ),
+            )
+        }
+    }
+
+    private fun applyBridgeQuickItems(arr: JSONArray) {
+        val items = buildList {
+            for (i in 0 until arr.length()) {
+                val o = arr.optJSONObject(i) ?: continue
+                val label = o.optString("label", "").trim()
+                val cmd = o.optString("cmd", o.optString("prompt", "")).trim()
+                if (label.isNotEmpty() && cmd.isNotEmpty()) {
+                    add(
+                        DesktopQuickItem(
+                            id = o.optString("id", "q_$i"),
+                            label = label,
+                            cmd = cmd,
+                            accent = o.optString("accent", "neutral"),
+                        )
+                    )
+                }
+            }
+        }
+        _uiState.update { prev ->
+            prev.copy(desktop = prev.desktop.copy(quickItems = items))
+        }
+    }
+
+    private fun applyBridgeLocalAiStatus(obj: JSONObject) {
+        val installedList = buildList {
+            val arr = obj.optJSONArray("installed_models")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val m = arr.optString(i).trim()
+                    if (m.isNotEmpty()) add(m)
+                }
+            }
+        }
+        val recList = buildList {
+            val arr = obj.optJSONArray("recommended")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val r = arr.optJSONObject(i) ?: continue
+                    val id = r.optString("id", "").trim()
+                    if (id.isNotEmpty()) {
+                        add(
+                            DesktopLocalAiModelOption(
+                                id = id,
+                                name = r.optString("name", id),
+                                desc = r.optString("desc", ""),
+                            )
+                        )
+                    }
+                }
+            }
+        }
+        val nextLoc = DesktopLocalAiState(
+            installed = obj.optBoolean("installed", false),
+            running = obj.optBoolean("running", false),
+            modelReady = obj.optBoolean("model_ready", false),
+            enabled = obj.optBoolean("enabled", _uiState.value.desktop.localAi.enabled),
+            smartRouting = obj.optBoolean("smart_routing", _uiState.value.desktop.localAi.smartRouting),
+            installing = obj.optBoolean("installing", false),
+            progress = obj.optInt("progress", 0),
+            stage = obj.optString("stage", ""),
+            message = obj.optString("message", obj.optString("detail", "")),
+            error = obj.optString("error", ""),
+            model = obj.optString("model", _uiState.value.desktop.localAi.model).ifBlank { "qwen2.5:3b" },
+            installedModels = installedList,
+            recommended = recList,
+        )
+        _uiState.update { prev ->
+            prev.copy(desktop = prev.desktop.copy(localAi = nextLoc))
+        }
+    }
+
+    private fun applyBridgeHomeState(obj: JSONObject) {
+        val ok = obj.optBoolean("ok", false)
+        val paired = obj.optBoolean("paired", ok)
+        val err = obj.optString("error", "")
+        val groups = buildList {
+            val arr = obj.optJSONArray("groups")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val g = arr.optJSONObject(i) ?: continue
+                    add(
+                        DesktopHomeGroup(
+                            id = g.opt("id")?.toString() ?: "g_$i",
+                            name = g.optString("name", "Room"),
+                            on = g.optBoolean("on", false),
+                        )
+                    )
+                }
+            }
+        }
+        val lights = buildList {
+            val arr = obj.optJSONArray("lights")
+            if (arr != null) {
+                for (i in 0 until arr.length()) {
+                    val l = arr.optJSONObject(i) ?: continue
+                    val b = if (l.has("brightness") && !l.isNull("brightness")) l.optInt("brightness") else null
+                    add(
+                        DesktopHomeLight(
+                            id = l.opt("id")?.toString() ?: "l_$i",
+                            name = l.optString("name", "Light"),
+                            on = l.optBoolean("on", false),
+                            brightness = b,
+                        )
+                    )
+                }
+            }
+        }
+        _uiState.update { prev ->
+            prev.copy(
+                desktop = prev.desktop.copy(
+                    home = prev.desktop.home.copy(
+                        loaded = true,
+                        ok = ok,
+                        paired = paired,
+                        error = err,
+                        groups = groups,
+                        lights = lights,
+                    )
+                )
             )
         }
     }
@@ -915,19 +1139,6 @@ class DesktopOrbiController(
         }
     }
 
-    override fun saveVertexServiceAccountJson(rawJson: String) {
-        prefs.setVertexJson(rawJson)
-        refreshKeyFlags()
-    }
-
-    override fun importVertexServiceAccountRef(ref: String) {
-        scope.launch(Dispatchers.IO) {
-            val json = runCatching { File(ref).readText(Charsets.UTF_8) }.getOrNull() ?: return@launch
-            prefs.setVertexJson(json)
-            withContext(Dispatchers.Main) { refreshKeyFlags() }
-        }
-    }
-
     private fun refreshKeyFlags() {
         _uiState.update {
             it.copy(
@@ -935,27 +1146,11 @@ class DesktopOrbiController(
                 hasGeminiKey2 = prefs.hasKey(Provider.GEMINI, 2),
                 hasOpenRouterKey = prefs.hasKey(Provider.OPENROUTER, 1),
                 hasClaudeKey = prefs.hasKey(Provider.CLAUDE, 1),
-                hasVertexAccount = prefs.hasVertexJson(),
                 geminiKey1Preview = prefs.maskedPreview(Provider.GEMINI, 1),
                 geminiKey2Preview = prefs.maskedPreview(Provider.GEMINI, 2),
                 openRouterKeyPreview = prefs.maskedPreview(Provider.OPENROUTER, 1),
                 claudeKeyPreview = prefs.maskedPreview(Provider.CLAUDE, 1),
-                vertexProjectPreview = prefs.vertexPreview(),
             )
-        }
-    }
-
-    override fun testVertexCredentials() {
-        val raw = prefs.getVertexJson()
-        val s = _uiState.value.settings
-        _uiState.update { it.copy(vertexTestBusy = true, vertexTestMessage = null, vertexTestOk = null) }
-        scope.launch {
-            val res = withContext(Dispatchers.IO) {
-                VertexAuth.testCredentials(raw, s.vertexRegion, s.lang)
-            }
-            _uiState.update {
-                it.copy(vertexTestBusy = false, vertexTestOk = res.ok, vertexTestMessage = res.message)
-            }
         }
     }
 
@@ -1298,31 +1493,59 @@ class DesktopOrbiController(
 
         if (bridge.isRunning) {
             val ephem = isMainWindowMinimized && _uiState.value.desktop.popupWhenMinimized
-            if (ephem) {
-                _uiState.update {
-                    it.copy(
-                        desktop = it.desktop.copy(ephemeralHasTurns = true, ephemeralPopupSaved = false)
-                    )
-                }
+            val fullPrompt = if (attachments.isEmpty()) {
+                text
+            } else {
+                val attachNotes = attachments.map { att ->
+                    val hydrated = AttachmentUtils.hydrateForSend(att)
+                    val snippet = hydrated.textContent?.take(12_000)
+                    if (!snippet.isNullOrBlank()) {
+                        "[Attached file: ${att.name}${att.localPath?.let { " ($it)" }.orEmpty()}]\n```\n$snippet\n```"
+                    } else {
+                        "[Attached file: ${att.name}${att.localPath?.let { " at $it" }.orEmpty()}]"
+                    }
+                }.joinToString("\n\n")
+                listOf(text.ifBlank { "Please inspect the attached file(s)." }, attachNotes)
+                    .filter { it.isNotBlank() }
+                    .joinToString("\n\n")
+            }
+            val pendingId = "pending_${System.nanoTime()}"
+            val wasBusy = snap.orb == OrbState.THINKING
+            _uiState.update { prev ->
+                prev.copy(
+                    turns = if (wasBusy) prev.turns else prev.turns + Turn(
+                        id = pendingId,
+                        role = "user",
+                        text = fullPrompt,
+                        spoken = wasSpoken,
+                        attachments = attachments,
+                    ),
+                    orb = OrbState.THINKING,
+                    status = prev.lang.t("Thinking…", "Mietitään…"),
+                    sessionRequests = prev.sessionRequests + 1,
+                    desktop = if (ephem) {
+                        prev.desktop.copy(ephemeralHasTurns = true, ephemeralPopupSaved = false)
+                    } else prev.desktop,
+                )
             }
             scope.launch(Dispatchers.IO) {
-                val fullPrompt = if (attachments.isEmpty()) {
-                    text
-                } else {
-                    val attachNotes = attachments.map { att ->
-                        val hydrated = AttachmentUtils.hydrateForSend(att)
-                        val snippet = hydrated.textContent?.take(12_000)
-                        if (!snippet.isNullOrBlank()) {
-                            "[Attached file: ${att.name}${att.localPath?.let { " ($it)" }.orEmpty()}]\n```\n$snippet\n```"
-                        } else {
-                            "[Attached file: ${att.name}${att.localPath?.let { " at $it" }.orEmpty()}]"
-                        }
-                    }.joinToString("\n\n")
-                    listOf(text.ifBlank { "Please inspect the attached file(s)." }, attachNotes)
-                        .filter { it.isNotBlank() }
-                        .joinToString("\n\n")
+                val sendRes = runCatching {
+                    bridge.send(text = fullPrompt, spoken = wasSpoken, ephemeral = ephem)
                 }
-                runCatching { bridge.send(text = fullPrompt, spoken = wasSpoken, ephemeral = ephem) }
+                val errMsg = sendRes.exceptionOrNull()?.message
+                    ?: sendRes.getOrNull()?.optString("error", "")?.takeIf { it.isNotBlank() }
+                if (errMsg != null) {
+                    _uiState.update { prev ->
+                        prev.copy(
+                            orb = OrbState.READY,
+                            status = "",
+                            turns = prev.turns + Turn(
+                                role = "note",
+                                text = "Send failed: $errMsg",
+                            ),
+                        )
+                    }
+                }
             }
         } else {
             runStandaloneSend(text, wasSpoken, attachments)
@@ -1338,8 +1561,39 @@ class DesktopOrbiController(
         }
         if (bridge.isRunning) {
             val ephem = isMainWindowMinimized && _uiState.value.desktop.popupWhenMinimized
+            val pendingId = "pending_${System.nanoTime()}"
+            val wasBusy = _uiState.value.orb == OrbState.THINKING
+            _uiState.update { prev ->
+                prev.copy(
+                    turns = if (wasBusy) prev.turns else prev.turns + Turn(
+                        id = pendingId,
+                        role = "user",
+                        text = text,
+                        spoken = spoken,
+                    ),
+                    orb = OrbState.THINKING,
+                    status = prev.lang.t("Thinking…", "Mietitään…"),
+                    sessionRequests = prev.sessionRequests + 1,
+                )
+            }
             scope.launch(Dispatchers.IO) {
-                runCatching { bridge.send(text = text, spoken = spoken, ephemeral = ephem) }
+                val sendRes = runCatching {
+                    bridge.send(text = text, spoken = spoken, ephemeral = ephem)
+                }
+                val errMsg = sendRes.exceptionOrNull()?.message
+                    ?: sendRes.getOrNull()?.optString("error", "")?.takeIf { it.isNotBlank() }
+                if (errMsg != null) {
+                    _uiState.update { prev ->
+                        prev.copy(
+                            orb = OrbState.READY,
+                            status = "",
+                            turns = prev.turns + Turn(
+                                role = "note",
+                                text = "Send failed: $errMsg",
+                            ),
+                        )
+                    }
+                }
             }
         } else {
             runStandaloneSend(text, spoken, emptyList())
@@ -1496,31 +1750,15 @@ class DesktopOrbiController(
                             ).respond(ask)
                         }
                         Provider.CLAUDE -> {
-                            val vertexJson = prefs.getVertexJson()
-                            val useVertex = (s.claudeUseVertex && vertexJson.isNotBlank()) ||
-                                (!prefs.hasKey(Provider.CLAUDE, 1) && vertexJson.isNotBlank())
-                            val brain = if (useVertex) {
-                                ClaudeBrain(
-                                    apiKey = "",
-                                    model = s.claudeModel,
-                                    tools = runner,
-                                    vertex = VertexConfig(
-                                        serviceAccountJson = vertexJson,
-                                        region = s.vertexRegion,
-                                    ),
-                                )
-                            } else {
-                                val key = prefs.getKey(Provider.CLAUDE, 1)
-                                if (key.isBlank()) throw BrainError(
-                                    s.lang.t("Add a Claude key or Vertex JSON in Settings → Keys.", "Lisää Claude-avain tai Vertex JSON Asetuksissa.")
-                                )
-                                ClaudeBrain(
-                                    apiKey = key,
-                                    model = s.claudeModel,
-                                    tools = runner,
-                                )
-                            }
-                            brain.respond(ask)
+                            val key = prefs.getKey(Provider.CLAUDE, 1)
+                            if (key.isBlank()) throw BrainError(
+                                s.lang.t("Add a Claude API key in Settings → Keys.", "Lisää Claude API -avain Asetuksissa.")
+                            )
+                            ClaudeBrain(
+                                apiKey = key,
+                                model = s.claudeModel,
+                                tools = runner,
+                            ).respond(ask)
                         }
                         else -> throw BrainError(
                             s.lang.t(
@@ -1533,7 +1771,7 @@ class DesktopOrbiController(
 
                 // Record credit telemetry
                 val bucket = when (s.provider) {
-                    Provider.CLAUDE -> if (_uiState.value.isClaudeUsingVertex) UsageBucket.VERTEX_CLAUDE else UsageBucket.ANTHROPIC_DIRECT
+                    Provider.CLAUDE -> UsageBucket.ANTHROPIC_DIRECT
                     Provider.GEMINI -> if (s.freeOnly) UsageBucket.FREE_TIER else UsageBucket.GEMINI_PAID
                     else -> UsageBucket.FREE_TIER
                 }
@@ -1746,7 +1984,13 @@ class DesktopOrbiController(
     override fun desktopCheckWindowsKey(mode: String) {
         if (!bridge.isRunning) return
         _uiState.update {
-            it.copy(desktop = it.desktop.copy(keyFeedback = "Testing $mode key…", keyFeedbackOk = null))
+            it.copy(
+                desktop = it.desktop.copy(
+                    keyFeedbackMode = mode,
+                    keyFeedback = "Testing $mode key…",
+                    keyFeedbackOk = null,
+                )
+            )
         }
         scope.launch(Dispatchers.IO) {
             val res = runCatching { bridge.checkDesktopKey(mode) }.getOrNull()
@@ -1754,7 +1998,13 @@ class DesktopOrbiController(
             val txt = res?.optString("text", "")?.ifBlank { if (ok) "Key OK ✓" else "Key check failed" }
                 ?: "Key check failed"
             _uiState.update {
-                it.copy(desktop = it.desktop.copy(keyFeedback = txt, keyFeedbackOk = ok))
+                it.copy(
+                    desktop = it.desktop.copy(
+                        keyFeedbackMode = mode,
+                        keyFeedback = txt,
+                        keyFeedbackOk = ok,
+                    )
+                )
             }
         }
     }
@@ -1778,9 +2028,8 @@ class DesktopOrbiController(
     }
 
     override fun desktopAddTrustedFolder(path: String) {
-        val clean = path.trim()
-        if (clean.isEmpty() || !bridge.isRunning) return
-        desktopSetHostSetting("add_folder", clean)
+        if (!bridge.isRunning) return
+        desktopSetHostSetting("add_folder", path.trim())
     }
 
     override fun desktopRemoveTrustedFolder(path: String) {
@@ -1830,10 +2079,96 @@ class DesktopOrbiController(
                     }
                 }
             }
+            val detail = parseDesktopUsageDetail(obj)
             _uiState.update { prev ->
-                prev.copy(desktop = prev.desktop.copy(usageSummaryLines = summary))
+                prev.copy(
+                    desktop = prev.desktop.copy(
+                        usageSummaryLines = summary,
+                        usageDetail = detail,
+                    )
+                )
             }
         }
+    }
+
+    private fun parseProviderStatRows(node: JSONObject?): Triple<Int, Long, List<DesktopProviderModelStat>> {
+        if (node == null || node.has("error")) return Triple(0, 0L, emptyList())
+        var reqs = 0
+        var tok = 0L
+        val rows = mutableListOf<DesktopProviderModelStat>()
+        val iter = node.keys()
+        while (iter.hasNext()) {
+            val model = iter.next()
+            val v = node.optJSONObject(model) ?: continue
+            val r = v.optInt("requests", v.optInt("answers", 0))
+            val t = v.optLong("input", 0L) + v.optLong("output", 0L)
+            val lim = v.optString("limited_at", "").takeIf { it.isNotBlank() }?.let { "429 limit at $it" }
+                ?: v.optString("busy_at", "").takeIf { it.isNotBlank() }?.let { "Busy at $it" }
+                ?: ""
+            reqs += r
+            tok += t
+            rows += DesktopProviderModelStat(model = model, requests = r, tokens = t, limitedNote = lim)
+        }
+        return Triple(reqs, tok, rows)
+    }
+
+    private fun parseDesktopUsageDetail(u: JSONObject): DesktopUsageDetail {
+        val (gemReqs, gemTok, gemRows) = parseProviderStatRows(u.optJSONObject("gemini"))
+        val (agReqs, agTok, agRows) = parseProviderStatRows(u.optJSONObject("antigravity"))
+        val (ocReqs, ocTok, ocRows) = parseProviderStatRows(u.optJSONObject("opencode"))
+
+        val proToday = u.optJSONObject("claude_pro")?.optJSONObject("today")
+        val proTodayReqs = proToday?.optInt("requests", 0) ?: 0
+        val proTodayTok = (proToday?.optLong("input", 0L) ?: 0L) + (proToday?.optLong("output", 0L) ?: 0L)
+
+        val claudeRoot = u.optJSONObject("claude")
+        val apiToday = claudeRoot?.optJSONObject("today")
+        val apiTodayReqs = apiToday?.optInt("requests", 0) ?: 0
+        val apiTodayTok = (apiToday?.optLong("input", 0L) ?: 0L) + (apiToday?.optLong("output", 0L) ?: 0L)
+
+        val proObj = u.optJSONObject("pro")
+        val proWindows = buildList {
+            val wins = proObj?.optJSONObject("windows")
+            if (wins != null) {
+                val iter = wins.keys()
+                while (iter.hasNext()) {
+                    val k = iter.next()
+                    val w = wins.optJSONObject(k) ?: continue
+                    val pct = (w.optDouble("used", 0.0) * 100.0).roundToInt()
+                    val resets = fmtIsoClock(w.optString("resets", ""))
+                    add(DesktopPlanWindow(key = k, usedPct = pct, resetsAt = resets))
+                }
+            }
+        }
+
+        return DesktopUsageDetail(
+            loaded = true,
+            todayTotalReqs = gemReqs + agReqs + ocReqs + proTodayReqs + apiTodayReqs,
+            todayTotalTokens = gemTok + agTok + ocTok + proTodayTok + apiTodayTok,
+            proSeenAt = fmtIsoClock(proObj?.optString("seen", "").orEmpty()),
+            claudeProWindows = proWindows,
+            antigravityTodayReqs = agReqs,
+            antigravityTodayTokens = agTok,
+            antigravityModels = agRows,
+            geminiResetAt = fmtIsoClock(u.optString("gemini_reset", "")),
+            geminiModels = gemRows,
+            openCodeTodayReqs = ocReqs,
+            openCodeModels = ocRows,
+            claudeTotalReqs = claudeRoot?.optJSONObject("all")?.optInt("requests", 0) ?: 0,
+            claudeTodayUsd = apiToday?.optDouble("usd", 0.0) ?: 0.0,
+            claudeMonthUsd = claudeRoot?.optJSONObject("month")?.optDouble("usd", 0.0) ?: 0.0,
+            claudeAllUsd = claudeRoot?.optJSONObject("all")?.optDouble("usd", 0.0) ?: 0.0,
+        )
+    }
+
+    private fun fmtIsoClock(raw: String): String {
+        val clean = raw.trim()
+        if (clean.isEmpty()) return ""
+        val tIdx = clean.indexOf('T')
+        if (tIdx >= 0 && clean.length >= tIdx + 6) {
+            return clean.substring(tIdx + 1, tIdx + 6)
+        }
+        return clean
     }
 
     private fun formatUsageNode(node: Any): String = when (node) {
@@ -1922,6 +2257,142 @@ class DesktopOrbiController(
         if (bridge.isRunning) {
             scope.launch(Dispatchers.IO) { runCatching { bridge.discardPopupChat() } }
         }
+    }
+
+    override fun desktopOpenCompactPopup() {
+        onRequestCompactPopup()
+    }
+
+    override fun desktopOpenExternalUrl(url: String) {
+        val clean = url.trim()
+        if (clean.isEmpty()) return
+        scope.launch(Dispatchers.IO) {
+            if (bridge.isRunning) {
+                runCatching { bridge.openExternalUrl(clean) }
+            } else {
+                runCatching { if (Desktop.isDesktopSupported()) Desktop.getDesktop().browse(URI(clean)) }
+            }
+        }
+    }
+
+    override fun desktopSaveQuickItems(items: List<DesktopQuickItem>) {
+        _uiState.update { prev -> prev.copy(desktop = prev.desktop.copy(quickItems = items)) }
+        if (!bridge.isRunning) return
+        scope.launch(Dispatchers.IO) {
+            val arr = JSONArray()
+            for (item in items) {
+                arr.put(
+                    JSONObject()
+                        .put("id", item.id)
+                        .put("label", item.label)
+                        .put("cmd", item.cmd)
+                        .put("accent", item.accent)
+                )
+            }
+            val saved = runCatching { bridge.saveQuickItems(arr) }.getOrNull()
+            if (saved != null) applyBridgeQuickItems(saved)
+        }
+    }
+
+    override fun desktopRefreshLocalAi() {
+        if (!bridge.isRunning) return
+        scope.launch(Dispatchers.IO) {
+            runCatching { bridge.fetchLocalAiStatus(true) }.getOrNull()?.let(::applyBridgeLocalAiStatus)
+        }
+    }
+
+    override fun desktopInstallLocalAi(model: String) {
+        if (!bridge.isRunning) return
+        scope.launch(Dispatchers.IO) {
+            runCatching { bridge.installLocalAi(model) }.getOrNull()?.let(::applyBridgeLocalAiStatus)
+        }
+    }
+
+    override fun desktopCancelLocalAi() {
+        if (!bridge.isRunning) return
+        scope.launch(Dispatchers.IO) {
+            runCatching { bridge.cancelLocalAi() }.getOrNull()?.let(::applyBridgeLocalAiStatus)
+        }
+    }
+
+    override fun desktopDeleteLocalAi(model: String) {
+        if (!bridge.isRunning) return
+        scope.launch(Dispatchers.IO) {
+            val res = runCatching { bridge.deleteLocalAi(model) }.getOrNull()
+            val status = res?.optJSONObject("status") ?: res
+            if (status != null) applyBridgeLocalAiStatus(status)
+        }
+    }
+
+    override fun desktopRefreshHome() {
+        if (!bridge.isRunning) return
+        scope.launch(Dispatchers.IO) {
+            val res = runCatching { bridge.fetchHomeLights() }.getOrNull()
+            if (res != null) applyBridgeHomeState(res)
+        }
+    }
+
+    override fun desktopControlHome(action: String, target: String, brightness: Int?) {
+        if (!bridge.isRunning) return
+        scope.launch(Dispatchers.IO) {
+            runCatching { bridge.controlHome(action, target, brightness) }
+            runCatching { bridge.fetchHomeLights() }.getOrNull()?.let(::applyBridgeHomeState)
+        }
+    }
+
+    override fun desktopDiscoverHomeGateway() {
+        if (!bridge.isRunning) return
+        _uiState.update { prev ->
+            prev.copy(desktop = prev.desktop.copy(home = prev.desktop.home.copy(pairMessage = "Searching…")))
+        }
+        scope.launch(Dispatchers.IO) {
+            val res = runCatching { bridge.discoverHome() }.getOrNull()
+            val ok = res?.optBoolean("ok", false) ?: false
+            val txt = res?.optString("text", "").orEmpty()
+            _uiState.update { prev ->
+                prev.copy(
+                    desktop = prev.desktop.copy(
+                        home = prev.desktop.home.copy(
+                            discoveredIp = if (ok && txt.isNotBlank()) txt else prev.desktop.home.discoveredIp,
+                            pairMessage = txt.ifBlank { if (ok) "OK" else "Not found" },
+                        )
+                    )
+                )
+            }
+        }
+    }
+
+    override fun desktopPairHomeGateway(ip: String, code: String) {
+        if (!bridge.isRunning) return
+        _uiState.update { prev ->
+            prev.copy(desktop = prev.desktop.copy(home = prev.desktop.home.copy(pairing = true, pairMessage = "Pairing…")))
+        }
+        scope.launch(Dispatchers.IO) {
+            val res = runCatching { bridge.pairHome(ip, code) }.getOrNull()
+            val ok = res?.optBoolean("ok", false) ?: false
+            val txt = res?.optString("text", "").orEmpty()
+            _uiState.update { prev ->
+                prev.copy(
+                    desktop = prev.desktop.copy(
+                        home = prev.desktop.home.copy(pairing = false, pairMessage = txt)
+                    )
+                )
+            }
+            if (ok) {
+                runCatching { bridge.fetchHomeLights() }.getOrNull()?.let(::applyBridgeHomeState)
+            }
+        }
+    }
+
+    override fun desktopAddCustomApp(name: String, target: String) {
+        if (!bridge.isRunning) return
+        val obj = JSONObject().put("name", name).put("target", target)
+        desktopSetHostSetting("add_app", obj)
+    }
+
+    override fun desktopRemoveCustomApp(name: String) {
+        if (!bridge.isRunning) return
+        desktopSetHostSetting("remove_app", name)
     }
 
     fun shutdown() {

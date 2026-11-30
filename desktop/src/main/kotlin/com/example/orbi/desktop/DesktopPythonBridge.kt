@@ -86,11 +86,22 @@ class DesktopPythonBridge(
 
     private fun resolvePythonCommand(orbiDir: File): List<String> {
         System.getenv("ORBI_PYTHON")?.takeIf { it.isNotBlank() }?.let { return listOf(it) }
-        val venvPy = File(orbiDir, ".venv/Scripts/python.exe")
-        if (venvPy.isFile) return listOf(venvPy.absolutePath)
-        val localVenvPy = File(orbiDir, "venv/Scripts/python.exe")
-        if (localVenvPy.isFile) return listOf(localVenvPy.absolutePath)
-        return listOf("python")
+        val isWin = System.getProperty("os.name").orEmpty().contains("win", ignoreCase = true)
+        if (isWin) {
+            val candidates = buildList {
+                add(File(orbiDir, ".venv/Scripts/pythonw.exe"))
+                add(File(orbiDir, "venv/Scripts/pythonw.exe"))
+                System.getenv("LOCALAPPDATA")?.takeIf { it.isNotBlank() }?.let { local ->
+                    add(File(local, "Programs/Python/Python311/pythonw.exe"))
+                    add(File(local, "Programs/Python/Python312/pythonw.exe"))
+                }
+                add(File(orbiDir, ".venv/Scripts/python.exe"))
+                add(File(orbiDir, "venv/Scripts/python.exe"))
+            }
+            candidates.firstOrNull { it.isFile }?.let { return listOf(it.absolutePath) }
+            return listOf("pythonw")
+        }
+        return listOf("python3")
     }
 
     /**
@@ -304,6 +315,40 @@ class DesktopPythonBridge(
 
     fun savePopupChat(): JSONObject = post("/desktop/popup_save", JSONObject())
     fun discardPopupChat(): JSONObject = post("/desktop/popup_discard", JSONObject())
+
+    fun fetchQuickItems(): JSONArray = get("/desktop/quick_items").optJSONArray("items") ?: JSONArray()
+    fun saveQuickItems(items: JSONArray): JSONArray =
+        post("/desktop/quick_items", JSONObject().put("items", items)).optJSONArray("items") ?: items
+
+    fun fetchLocalAiStatus(fresh: Boolean = true): JSONObject =
+        get("/desktop/local_ai_status?fresh=${if (fresh) "1" else "0"}")
+
+    fun installLocalAi(model: String): JSONObject =
+        post("/desktop/local_ai_install", JSONObject().put("model", model))
+
+    fun cancelLocalAi(): JSONObject = post("/desktop/local_ai_cancel", JSONObject())
+
+    fun deleteLocalAi(model: String): JSONObject =
+        post("/desktop/local_ai_delete", JSONObject().put("model", model))
+
+    fun fetchHomeLights(): JSONObject = get("/desktop/home_lights")
+
+    fun controlHome(action: String, target: String = "all", brightness: Int? = null): JSONObject =
+        post(
+            "/desktop/home_control",
+            JSONObject()
+                .put("action", action)
+                .put("target", target)
+                .apply { if (brightness != null) put("brightness", brightness) },
+        )
+
+    fun discoverHome(): JSONObject = post("/desktop/home_discover", JSONObject())
+
+    fun pairHome(ip: String, code: String): JSONObject =
+        post("/desktop/home_pair", JSONObject().put("ip", ip).put("code", code))
+
+    fun openExternalUrl(url: String): JSONObject =
+        post("/desktop/open_url", JSONObject().put("url", url))
 
     fun shutdown() {
         if (!shuttingDown.compareAndSet(false, true)) return

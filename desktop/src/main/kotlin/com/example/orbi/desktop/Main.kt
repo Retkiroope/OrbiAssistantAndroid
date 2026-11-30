@@ -46,12 +46,20 @@ fun main(args: Array<String>) {
 
     application {
         var restoreTrigger by remember { mutableStateOf(0) }
+        var compactPopupRequested by remember { mutableStateOf(false) }
         var popupDismissedManually by remember { mutableStateOf(false) }
 
         val controller = remember {
             DesktopOrbiController(
                 explicitOrbiDir = explicitOrbiDir,
-                onRequestRestoreMain = { restoreTrigger++ },
+                onRequestRestoreMain = {
+                    compactPopupRequested = false
+                    restoreTrigger++
+                },
+                onRequestCompactPopup = {
+                    popupDismissedManually = false
+                    compactPopupRequested = true
+                },
                 onRequestQuit = {
                     runCatching { instanceLock?.close() }
                     exitApplication()
@@ -89,11 +97,23 @@ fun main(args: Array<String>) {
             }
         }
 
-        // Sync minimized flag to controller and reset manual popup dismissal when active voice starts
+        var wasMinimized by remember { mutableStateOf(startMinimizedArg) }
+
+        LaunchedEffect(compactPopupRequested) {
+            if (compactPopupRequested) {
+                windowState.isMinimized = true
+            }
+        }
+
+        // Sync minimized flag to controller; only clear manual popup request when restoring FROM minimized!
         LaunchedEffect(windowState.isMinimized) {
             controller.isMainWindowMinimized = windowState.isMinimized
-            if (!windowState.isMinimized) {
+            if (windowState.isMinimized) {
+                wasMinimized = true
+            } else if (wasMinimized) {
+                wasMinimized = false
                 popupDismissedManually = false
+                compactPopupRequested = false
             }
         }
         LaunchedEffect(uiState.orb) {
@@ -132,25 +152,38 @@ fun main(args: Array<String>) {
             }
         }
 
-        val showVoicePopup = windowState.isMinimized &&
-            uiState.desktop.popupWhenMinimized &&
-            !popupDismissedManually &&
-            (uiState.orb != OrbState.READY ||
-                uiState.draft.isNotBlank() ||
-                uiState.desktop.ephemeralHasTurns)
+        val hasBackgroundActivity = uiState.orb != OrbState.READY ||
+            uiState.draft.isNotBlank() ||
+            uiState.desktop.ephemeralHasTurns ||
+            uiState.desktop.pendingConfirm != null
+
+        val showVoicePopup = compactPopupRequested || (
+            windowState.isMinimized &&
+                !popupDismissedManually &&
+                (uiState.desktop.popupWhenMinimized ||
+                    (uiState.desktop.popupOnBackground && hasBackgroundActivity))
+            )
 
         if (showVoicePopup) {
+            val startedFromButton = compactPopupRequested
             VoicePopupWindow(
                 state = uiState,
                 controller = controller,
                 icon = appIcon,
+                startFocusable = startedFromButton,
                 onOpenAndSaveMain = {
+                    compactPopupRequested = false
                     controller.desktopSavePopupChat()
                     windowState.isMinimized = false
                 },
                 onDismissPopup = {
+                    val reopenMain = compactPopupRequested
+                    compactPopupRequested = false
                     popupDismissedManually = true
                     controller.desktopDiscardPopupChat()
+                    if (reopenMain) {
+                        windowState.isMinimized = false
+                    }
                 },
             )
         }

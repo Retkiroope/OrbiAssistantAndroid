@@ -320,9 +320,9 @@ internal fun SettingsToggleRow(
             colors = SwitchDefaults.colors(
                 checkedThumbColor = MaterialTheme.colorScheme.onPrimary,
                 checkedTrackColor = MaterialTheme.colorScheme.primary,
-                uncheckedThumbColor = MaterialTheme.colorScheme.onSurfaceVariant,
-                uncheckedTrackColor = MaterialTheme.colorScheme.surfaceVariant,
-                uncheckedBorderColor = MaterialTheme.colorScheme.outline,
+                uncheckedThumbColor = Color(0xFFD4DBE8),
+                uncheckedTrackColor = Color(0xFF262D3D),
+                uncheckedBorderColor = Color(0xFF4C566E),
             ),
         )
     }
