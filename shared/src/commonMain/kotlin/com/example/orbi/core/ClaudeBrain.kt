@@ -1,5 +1,6 @@
 package com.example.orbi.core
 
+import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -143,6 +144,7 @@ class ClaudeBrain(
             notes = ask.notes,
             accessibilityEnabled = ask.accessibilityEnabled,
             summaryVoice = ask.summaryVoice,
+            customTemplate = ask.customCloudPrompt,
         )
 
         var usedModel = model
@@ -159,6 +161,9 @@ class ClaudeBrain(
         var allowThinking = thinkingBudgetFor(effectiveThinking) != null
 
         repeat(Brain.MAX_ROUNDS) { round ->
+            if (ask.isCancelled() || Thread.currentThread().isInterrupted) {
+                throw CancellationException("Stopped by user")
+            }
             ask.onStep(
                 if (round == 0) {
                     ask.lang.t("Connecting to $targetTag…", "Yhdistetään: $targetTag…")
@@ -242,19 +247,33 @@ class ClaudeBrain(
 
             val toolResults = JSONArray()
             for (i in 0 until contentArray.length()) {
+                if (ask.isCancelled() || Thread.currentThread().isInterrupted) {
+                    throw CancellationException("Stopped by user")
+                }
                 val block = contentArray.optJSONObject(i) ?: continue
                 if (block.optString("type") != "tool_use") continue
                 val id = block.optString("id")
                 val name = block.optString("name")
                 val input = block.optJSONObject("input") ?: JSONObject()
                 ask.onStep(PhoneTools.step(name, ask.lang))
-                val result = runCatching { tools.run(name, input) }
+                var failed = false
+                val output = try {
+                    tools.run(name, input)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    failed = true
+                    "Error: ${e.message}"
+                }
+                if (ask.isCancelled() || Thread.currentThread().isInterrupted) {
+                    throw CancellationException("Stopped by user")
+                }
                 toolResults.put(
                     JSONObject().apply {
                         put("type", "tool_result")
                         put("tool_use_id", id)
-                        put("content", result.getOrElse { "Error: ${it.message}" })
-                        if (result.isFailure) put("is_error", true)
+                        put("content", output)
+                        if (failed) put("is_error", true)
                     }
                 )
             }
@@ -266,7 +285,10 @@ class ClaudeBrain(
         }
 
         throw BrainError(
-            ask.lang.t("Stopped after too many tool steps.", "Pysähtyi: liian monta työvaihetta.")
+            ask.lang.t(
+                "Paused after ${Brain.MAX_ROUNDS} tool steps — say \"continue\" to keep going.",
+                "Keskeytettiin ${Brain.MAX_ROUNDS} työvaiheen jälkeen — sano \"jatka\" jatkaaksesi.",
+            )
         )
     }
 

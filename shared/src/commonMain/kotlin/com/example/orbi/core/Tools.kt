@@ -9,6 +9,7 @@ data class Param(
     val description: String,
     val required: Boolean = true,
     val enumValues: List<String>? = null,
+    val itemsType: String? = null,
 )
 
 data class ToolSpec(
@@ -23,6 +24,9 @@ data class ToolSpec(
                 put("description", p.description)
                 p.enumValues?.let { values ->
                     put("enum", JSONArray().apply { values.forEach { put(it) } })
+                }
+                p.itemsType?.let { itemType ->
+                    put("items", JSONObject().apply { put("type", itemType) })
                 }
             })
         }
@@ -140,11 +144,61 @@ object PhoneTools {
             description = "Roll a die with the given number of sides (default 6).",
             params = listOf(Param("sides", "integer", "Number of sides (e.g. 6, 20, 100)", required = false)),
         ),
-        ToolSpec("read_screen", "Read visible text and input boxes ([TextBox: ...]) from the active app on screen (requires Accessibility Service)."),
+        ToolSpec(
+            name = "read_screen",
+            description = "Read visible text, buttons, and input boxes ([TextBox: ...]) from the active app on screen (requires Accessibility Service). Set include_coordinates=true for browser/drag-and-drop games (like Infinite Craft), canvases, or when duplicate items appear in a list and on a workspace.",
+            params = listOf(
+                Param(
+                    "include_coordinates",
+                    "boolean",
+                    "If true, include screen resolution [Screen: WxH] and @(x, y) pixel center coordinates for every visible element (default false)",
+                    required = false,
+                ),
+            ),
+        ),
         ToolSpec(
             name = "tap_screen",
-            description = "Tap or click text, a button, or a label visible on screen (requires Accessibility Service).",
-            params = listOf(Param("target", "string", "Text or button label to tap")),
+            description = "Tap or click text, a button, a label, or exact (x, y) pixel coordinates on screen (requires Accessibility Service).",
+            params = listOf(
+                Param("target", "string", "Text or button label to tap (omit when tapping by x and y)", required = false),
+                Param("x", "integer", "Optional X pixel coordinate to tap", required = false),
+                Param("y", "integer", "Optional Y pixel coordinate to tap", required = false),
+            ),
+        ),
+        ToolSpec(
+            name = "drag_screen",
+            description = "Press, hold, and drag an element or coordinate across the screen and drop it onto another element, 'workspace'/'board'/'center', or (to_x, to_y) pixel coordinates (requires Accessibility Service). Use this to place and combine elements in browser drag-and-drop games like Infinite Craft, move sliders, or reorder items.",
+            params = listOf(
+                Param("from", "string", "Source item text/label to drag (e.g. 'Water', 'Fire'). Omit if using from_x and from_y.", required = false),
+                Param("to", "string", "Destination item text/label to drop onto (e.g. 'Water'), or 'workspace'/'board'/'center' to drop onto the open canvas area. Omit if using to_x and to_y.", required = false),
+                Param("from_x", "integer", "Optional start X pixel coordinate", required = false),
+                Param("from_y", "integer", "Optional start Y pixel coordinate", required = false),
+                Param("to_x", "integer", "Optional drop X pixel coordinate", required = false),
+                Param("to_y", "integer", "Optional drop Y pixel coordinate", required = false),
+                Param("duration_ms", "integer", "Optional drag duration in ms (250-1500, default 480)", required = false),
+            ),
+        ),
+        ToolSpec(
+            name = "run_screen_steps",
+            description = "Execute a multi-step sequence of UI actions (drag, tap, long_press, type, scroll, wait, back) in a single batch without waiting for a model round-trip between steps (requires Accessibility Service). Ideal for multi-step flows, recipes, forms, or repeated drags.",
+            params = listOf(
+                Param(
+                    name = "steps",
+                    type = "array",
+                    description = "Ordered list of action strings. Supported formats: 'drag <from> -> <to>' (use 'workspace' to drop onto open canvas), 'tap <target>', 'long_press <target>', 'type <text>' or 'type <text> in <field>', 'scroll down|up', 'wait <ms>', 'back'.",
+                    required = true,
+                    itemsType = "string",
+                ),
+                Param("delay_ms", "integer", "Pause in ms between steps (50-3000, default 350)", required = false),
+                Param("continue_on_error", "boolean", "If true, keep running remaining steps if one fails (default false)", required = false),
+            ),
+        ),
+        ToolSpec(
+            name = "wait",
+            description = "Pause briefly (1-10 seconds) to let a webpage, game animation, or app finish loading before reading or interacting.",
+            params = listOf(
+                Param("seconds", "integer", "Seconds to wait (1 to 10, default 2)", required = false),
+            ),
         ),
         ToolSpec(
             name = "long_press_screen",
@@ -220,6 +274,8 @@ object PhoneTools {
         "roll_dice" -> lang.t("Rolling dice…", "Heitetään noppaa…")
         "read_screen" -> lang.t("Reading screen…", "Luetaan ruudun sisältöä…")
         "tap_screen" -> lang.t("Tapping screen…", "Painetaan ruudulta…")
+        "drag_screen" -> lang.t("Dragging on screen…", "Vedetään ruudulla…")
+        "run_screen_steps" -> lang.t("Running screen steps…", "Suoritetaan näytön vaiheita…")
         "long_press_screen" -> lang.t("Long-pressing screen…", "Painetaan pitkään…")
         "type_text" -> lang.t("Typing into text box…", "Kirjoitetaan tekstikenttään…")
         "paste_text" -> lang.t("Pasting into text box…", "Liitetään tekstikenttään…")

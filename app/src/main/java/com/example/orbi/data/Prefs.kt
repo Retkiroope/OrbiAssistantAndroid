@@ -43,7 +43,6 @@ class Prefs(context: Context) {
         orbiToolsModel = Models.resolve(Provider.ORBI_TOOLS, sp.getString("orbitools_model", null)),
         thinkingLevel = ThinkingLevel.of(sp.getString("thinking_level", null)).id,
         localAiEnabled = sp.getBoolean("local_ai_enabled", false),
-        localFirstRouter = sp.getBoolean("local_first_router", false),
         localUseGpu = sp.getBoolean("local_use_gpu", false),
         localAutoUnloadMinutes = sp.getInt("local_auto_unload_minutes", 5).coerceIn(0, 60),
         freeOnly = sp.getBoolean("free_only", false),
@@ -58,6 +57,9 @@ class Prefs(context: Context) {
         monthlyCreditBudgetUsd = sp.getFloat("monthly_credit_budget_usd", 40f).coerceIn(5f, 500f),
         enforceCreditCap = sp.getBoolean("enforce_credit_cap", true),
         autoFallbackToFreeOnCap = sp.getBoolean("auto_fallback_free_on_cap", true),
+        autoMinimizePopupOnBackground = sp.getBoolean("auto_minimize_popup_on_bg", false),
+        customLocalPrompt = sp.getString("custom_local_prompt", "").orEmpty(),
+        customCloudPrompt = sp.getString("custom_cloud_prompt", "").orEmpty(),
     )
 
     fun save(s: Settings) {
@@ -70,7 +72,6 @@ class Prefs(context: Context) {
             .putString("orbitools_model", s.orbiToolsModel)
             .putString("thinking_level", s.thinkingLevel)
             .putBoolean("local_ai_enabled", s.localAiEnabled)
-            .putBoolean("local_first_router", s.localFirstRouter)
             .putBoolean("local_use_gpu", s.localUseGpu)
             .putInt("local_auto_unload_minutes", s.localAutoUnloadMinutes.coerceIn(0, 60))
             .putBoolean("free_only", s.freeOnly)
@@ -85,6 +86,9 @@ class Prefs(context: Context) {
             .putFloat("monthly_credit_budget_usd", s.monthlyCreditBudgetUsd.coerceIn(5f, 500f))
             .putBoolean("enforce_credit_cap", s.enforceCreditCap)
             .putBoolean("auto_fallback_free_on_cap", s.autoFallbackToFreeOnCap)
+            .putBoolean("auto_minimize_popup_on_bg", s.autoMinimizePopupOnBackground)
+            .putString("custom_local_prompt", s.customLocalPrompt)
+            .putString("custom_cloud_prompt", s.customCloudPrompt)
             .apply()
     }
 

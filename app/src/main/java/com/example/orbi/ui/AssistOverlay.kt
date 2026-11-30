@@ -41,8 +41,11 @@ import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DragIndicator
 import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Mic
+import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.TouchApp
+import androidx.compose.material.icons.filled.Visibility
+import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material.icons.outlined.BookmarkAdd
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
@@ -87,6 +90,10 @@ import kotlinx.coroutines.delay
 @Composable
 fun AssistChipOverlay(
     engine: OrbiEngine,
+    isMinimized: Boolean = false,
+    showSteps: Boolean = true,
+    onSetMinimized: (Boolean) -> Unit = {},
+    onToggleShowSteps: () -> Unit = {},
     onRequestFocusable: (Boolean) -> Unit,
     onDrag: (Float, Float) -> Unit,
     onClose: () -> Unit,
@@ -145,6 +152,208 @@ fun AssistChipOverlay(
         ),
         label = "live_dot_alpha",
     )
+
+    if (isMinimized) {
+        Box(
+            modifier = Modifier
+                .size(60.dp)
+                .padding(3.dp)
+                .clip(CircleShape)
+                .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.96f))
+                .border(
+                    width = if (state.isScreenControlling) 2.5.dp else 1.8.dp,
+                    color = borderColor.copy(alpha = if (state.isScreenControlling) liveDotAlpha else 0.9f),
+                    shape = CircleShape,
+                )
+                .pointerInput(Unit) {
+                    detectDragGestures { change, dragAmount ->
+                        change.consume()
+                        onDrag(dragAmount.x, dragAmount.y)
+                    }
+                }
+                .clickable { onSetMinimized(false) }
+                .testTag("overlay_minimized_orb"),
+            contentAlignment = Alignment.Center,
+        ) {
+            OrbiCoreCanvas(
+                state = state.orb,
+                size = 38.dp,
+                rmsLevel = state.rmsLevel,
+            )
+        }
+        return
+    }
+
+    if (!showSteps && !isEditing && !isReviewing) {
+        val busy = state.orb == OrbState.LISTENING || state.orb == OrbState.THINKING || state.orb == OrbState.SPEAKING
+        val stopBg = if (state.isScreenControlling) {
+            MaterialTheme.colorScheme.error
+        } else {
+            borderColor
+        }
+        val stopFg = if (state.isScreenControlling) {
+            MaterialTheme.colorScheme.onError
+        } else {
+            MaterialTheme.colorScheme.onPrimary
+        }
+        val assistAnswer = state.currentAssistAnswer?.replace('\n', ' ')?.trim()?.ifBlank { null }
+        val compactBarText = when {
+            state.orb == OrbState.THINKING -> {
+                state.liveSteps.lastOrNull()?.label?.ifBlank { null }
+                    ?: state.screenControlAction?.ifBlank { null }
+                    ?: state.status.ifBlank { lang.t("Thinking…", "Mietitään…") }
+            }
+            state.orb == OrbState.LISTENING -> {
+                state.draft.ifBlank { lang.t("Listening…", "Kuunnellaan…") }
+            }
+            state.orb == OrbState.SPEAKING -> {
+                assistAnswer ?: lang.t("Speaking…", "Puhutaan…")
+            }
+            assistAnswer != null -> assistAnswer
+            else -> state.status.ifBlank { "ORBI" }
+        }
+
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(horizontal = 6.dp, vertical = 4.dp),
+            contentAlignment = Alignment.Center,
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(999.dp))
+                    .background(MaterialTheme.colorScheme.surface.copy(alpha = 0.97f))
+                    .border(
+                        width = if (state.isScreenControlling) 2.dp else 1.5.dp,
+                        color = borderColor.copy(alpha = if (state.isScreenControlling) 0.95f else 0.85f),
+                        shape = RoundedCornerShape(999.dp),
+                    )
+                    .pointerInput(Unit) {
+                        detectDragGestures { change, dragAmount ->
+                            change.consume()
+                            onDrag(dragAmount.x, dragAmount.y)
+                        }
+                    }
+                    .padding(horizontal = 8.dp, vertical = 5.dp)
+                    .testTag("overlay_compact_bar"),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(5.dp),
+            ) {
+                OrbiCoreCanvas(
+                    state = state.orb,
+                    size = 30.dp,
+                    rmsLevel = state.rmsLevel,
+                )
+
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(RoundedCornerShape(999.dp))
+                        .background(MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.55f))
+                        .clickable { onToggleShowSteps() }
+                        .padding(horizontal = 9.dp, vertical = 6.dp)
+                        .testTag("overlay_compact_status_bar"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    if (state.isScreenControlling) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .alpha(liveDotAlpha)
+                                .clip(CircleShape)
+                                .background(MaterialTheme.colorScheme.primary)
+                        )
+                    }
+                    Text(
+                        text = compactBarText,
+                        style = MaterialTheme.typography.labelMedium,
+                        color = if (state.orb == OrbState.THINKING || state.isScreenControlling) {
+                            borderColor
+                        } else {
+                            MaterialTheme.colorScheme.onSurface
+                        },
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                    )
+                }
+
+                IconButton(
+                    onClick = { if (busy) engine.stop() else engine.talkStart() },
+                    modifier = Modifier
+                        .size(32.dp)
+                        .clip(CircleShape)
+                        .background(if (busy) stopBg else MaterialTheme.colorScheme.primaryContainer)
+                        .testTag("overlay_mic_toggle_button"),
+                ) {
+                    Icon(
+                        imageVector = if (busy) Icons.Filled.Stop else Icons.Filled.Mic,
+                        contentDescription = if (busy) lang.t("Stop", "Pysäytä") else lang.t("Speak", "Puhu"),
+                        tint = if (busy) stopFg else MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+
+                IconButton(
+                    onClick = onToggleShowSteps,
+                    modifier = Modifier
+                        .size(30.dp)
+                        .testTag("overlay_toggle_steps_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.VisibilityOff,
+                        contentDescription = lang.t("Show steps", "Näytä vaiheet"),
+                        tint = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+
+                IconButton(
+                    onClick = { onSetMinimized(true) },
+                    modifier = Modifier
+                        .size(30.dp)
+                        .testTag("overlay_minimize_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Remove,
+                        contentDescription = lang.t("Minimize to orb", "Pienennä palloksi"),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+
+                IconButton(
+                    onClick = onOpenApp,
+                    modifier = Modifier
+                        .size(30.dp)
+                        .testTag("overlay_open_app_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.AutoMirrored.Filled.OpenInNew,
+                        contentDescription = lang.t("Open Orbi app", "Avaa Orbi-sovellus"),
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(16.dp),
+                    )
+                }
+
+                IconButton(
+                    onClick = onClose,
+                    modifier = Modifier
+                        .size(30.dp)
+                        .testTag("overlay_close_button"),
+                ) {
+                    Icon(
+                        imageVector = Icons.Filled.Close,
+                        contentDescription = lang.t("Close overlay", "Sulje ikkuna"),
+                        tint = borderColor,
+                        modifier = Modifier.size(17.dp),
+                    )
+                }
+            }
+        }
+        return
+    }
 
     Box(
         modifier = Modifier
@@ -254,6 +463,43 @@ fun AssistChipOverlay(
                         }
                     }
 
+                    // Toggle live steps visibility (slim mode to see more of the screen)
+                    IconButton(
+                        onClick = onToggleShowSteps,
+                        modifier = Modifier
+                            .size(38.dp)
+                            .testTag("overlay_toggle_steps_button"),
+                    ) {
+                        Icon(
+                            imageVector = if (showSteps) Icons.Filled.Visibility else Icons.Filled.VisibilityOff,
+                            contentDescription = if (showSteps) {
+                                lang.t("Hide steps", "Piilota vaiheet")
+                            } else {
+                                lang.t("Show steps", "Näytä vaiheet")
+                            },
+                            tint = if (showSteps) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.primary,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+
+                    // Minimize floating popup to compact Orb bubble
+                    IconButton(
+                        onClick = {
+                            isEditing = false
+                            onSetMinimized(true)
+                        },
+                        modifier = Modifier
+                            .size(38.dp)
+                            .testTag("overlay_minimize_button"),
+                    ) {
+                        Icon(
+                            imageVector = Icons.Filled.Remove,
+                            contentDescription = lang.t("Minimize to orb", "Pienennä palloksi"),
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                            modifier = Modifier.size(18.dp),
+                        )
+                    }
+
                     // Dedicated Open App icon button
                     IconButton(
                         onClick = {
@@ -261,7 +507,7 @@ fun AssistChipOverlay(
                             onOpenApp()
                         },
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(40.dp)
                             .testTag("overlay_open_app_button"),
                     ) {
                         Icon(
@@ -278,7 +524,7 @@ fun AssistChipOverlay(
                             onClose()
                         },
                         modifier = Modifier
-                            .size(48.dp)
+                            .size(40.dp)
                             .testTag("overlay_close_button"),
                     ) {
                         Icon(
@@ -490,10 +736,12 @@ fun AssistChipOverlay(
                     }
                 }
             } else {
-                val showLiveSteps = state.orb == OrbState.THINKING && state.liveSteps.isNotEmpty()
+                val showLiveSteps = showSteps && state.orb == OrbState.THINKING && state.liveSteps.isNotEmpty()
                 val bodyText = when {
                     state.orb == OrbState.LISTENING && state.draft.isNotBlank() -> state.draft
                     !state.currentAssistAnswer.isNullOrBlank() -> state.currentAssistAnswer!!
+                    state.orb == OrbState.THINKING && !showSteps -> state.liveSteps.lastOrNull()?.label
+                        ?: state.status.ifBlank { lang.t("Working…", "Työskennellään…") }
                     state.status.isNotBlank() -> state.status
                     else -> lang.t("Tap mic to speak, or tap pencil to type.", "Puhu mikrofonilla tai kirjoita kynäkuvakkeesta.")
                 }
@@ -508,6 +756,15 @@ fun AssistChipOverlay(
                             steps = state.liveSteps,
                             isScreenControlling = state.isScreenControlling,
                             liveDotAlpha = liveDotAlpha,
+                            modifier = Modifier.weight(1f),
+                        )
+                    } else if (state.orb == OrbState.THINKING && !showSteps) {
+                        Text(
+                            text = bodyText,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f),
                         )
                     } else {

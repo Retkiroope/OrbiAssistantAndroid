@@ -35,7 +35,6 @@ class DesktopPrefsStore(private val dataDir: File) : RemoteSessionStore {
             orbiToolsModel = Models.resolve(Provider.ORBI_TOOLS, obj.optString("orbitools_model", "").ifBlank { null }),
             thinkingLevel = ThinkingLevel.of(obj.optString("thinking_level", ThinkingLevel.AUTO.id)).id,
             localAiEnabled = obj.optBoolean("local_ai_enabled", false),
-            localFirstRouter = obj.optBoolean("local_first_router", false),
             localUseGpu = obj.optBoolean("local_use_gpu", false),
             localAutoUnloadMinutes = obj.optInt("local_auto_unload_minutes", 5).coerceIn(0, 60),
             freeOnly = obj.optBoolean("free_only", false),
@@ -50,6 +49,9 @@ class DesktopPrefsStore(private val dataDir: File) : RemoteSessionStore {
             monthlyCreditBudgetUsd = obj.optDouble("monthly_credit_budget_usd", 40.0).toFloat().coerceIn(5f, 500f),
             enforceCreditCap = obj.optBoolean("enforce_credit_cap", true),
             autoFallbackToFreeOnCap = obj.optBoolean("auto_fallback_free_on_cap", true),
+            autoMinimizePopupOnBackground = obj.optBoolean("auto_minimize_popup_on_bg", false),
+            customLocalPrompt = obj.optString("custom_local_prompt", ""),
+            customCloudPrompt = obj.optString("custom_cloud_prompt", ""),
         )
     }
 
@@ -64,7 +66,6 @@ class DesktopPrefsStore(private val dataDir: File) : RemoteSessionStore {
             put("orbitools_model", s.orbiToolsModel)
             put("thinking_level", s.thinkingLevel)
             put("local_ai_enabled", s.localAiEnabled)
-            put("local_first_router", s.localFirstRouter)
             put("local_use_gpu", s.localUseGpu)
             put("local_auto_unload_minutes", s.localAutoUnloadMinutes)
             put("free_only", s.freeOnly)
@@ -79,6 +80,9 @@ class DesktopPrefsStore(private val dataDir: File) : RemoteSessionStore {
             put("monthly_credit_budget_usd", s.monthlyCreditBudgetUsd.toDouble())
             put("enforce_credit_cap", s.enforceCreditCap)
             put("auto_fallback_free_on_cap", s.autoFallbackToFreeOnCap)
+            put("auto_minimize_popup_on_bg", s.autoMinimizePopupOnBackground)
+            put("custom_local_prompt", s.customLocalPrompt)
+            put("custom_cloud_prompt", s.customCloudPrompt)
         }
         writeJson(prefsFile, obj)
     }

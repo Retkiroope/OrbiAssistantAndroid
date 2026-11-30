@@ -1,5 +1,6 @@
 package com.example.orbi.core
 
+import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -39,6 +40,7 @@ class OpenAiCompatBrain(
             notes = ask.notes,
             accessibilityEnabled = ask.accessibilityEnabled,
             summaryVoice = ask.summaryVoice,
+            customTemplate = ask.customCloudPrompt,
         )
 
         val messages = JSONArray().apply {
@@ -155,6 +157,9 @@ class OpenAiCompatBrain(
         val activeStreamFn = streamHttp ?: if (http === OkHttpPost) OkHttpPost::postStream else null
 
         repeat(Brain.MAX_ROUNDS) { round ->
+            if (ask.isCancelled() || Thread.currentThread().isInterrupted) {
+                throw CancellationException("Stopped by user")
+            }
             ask.onStep(
                 if (round == 0) {
                     ask.lang.t("Connecting to $modelShort…", "Yhdistetään: $modelShort…")
@@ -220,6 +225,9 @@ class OpenAiCompatBrain(
             messages.put(msg)
 
             for (i in 0 until toolCalls.length()) {
+                if (ask.isCancelled() || Thread.currentThread().isInterrupted) {
+                    throw CancellationException("Stopped by user")
+                }
                 val call = toolCalls.optJSONObject(i) ?: continue
                 val callId = call.optString("id")
                 val fn = call.optJSONObject("function") ?: continue
@@ -228,7 +236,16 @@ class OpenAiCompatBrain(
                 val argsJson = runCatching { JSONObject(argsRaw) }.getOrElse { JSONObject() }
 
                 ask.onStep(PhoneTools.step(name, ask.lang))
-                val result = runCatching { tools.run(name, argsJson) }.getOrElse { "Error: ${it.message}" }
+                val result = try {
+                    tools.run(name, argsJson)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    "Error: ${e.message}"
+                }
+                if (ask.isCancelled() || Thread.currentThread().isInterrupted) {
+                    throw CancellationException("Stopped by user")
+                }
                 messages.put(JSONObject().apply {
                     put("role", "tool")
                     put("tool_call_id", callId)
@@ -239,7 +256,10 @@ class OpenAiCompatBrain(
         }
 
         throw BrainError(
-            ask.lang.t("Stopped after too many tool steps.", "Pysähtyi: liian monta työvaihetta.")
+            ask.lang.t(
+                "Paused after ${Brain.MAX_ROUNDS} tool steps — say \"continue\" to keep going.",
+                "Keskeytettiin ${Brain.MAX_ROUNDS} työvaiheen jälkeen — sano \"jatka\" jatkaaksesi.",
+            )
         )
     }
 

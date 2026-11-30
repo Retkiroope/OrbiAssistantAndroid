@@ -14,11 +14,14 @@ import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ExperimentalLayoutApi
+import androidx.compose.foundation.layout.FlowRow
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -55,6 +58,7 @@ import com.example.orbi.OrbiUiState
 import com.example.orbi.core.Lang
 import com.example.orbi.core.Models
 import com.example.orbi.core.Provider
+import com.example.orbi.core.SystemPrompt
 import com.example.orbi.data.Settings
 import com.example.ui.theme.JetBrainsMonoFontFamily
 import com.example.ui.theme.OrbiThemeTokens
@@ -816,6 +820,279 @@ private fun AiAndPhoneSettingsTab(
                 testTag = "overlay_permission_or_test_button",
                 onAction = onTestOrRequestOverlay,
             )
+
+            SettingsRowDivider()
+
+            SettingsToggleRow(
+                label = lang.t("Auto-open minimized orb in background", "Avaa pienennetty pallo taustalla"),
+                hint = lang.t(
+                    "When leaving Orbi while it stays in the background, automatically show the compact floating Orb bubble over other apps.",
+                    "Kun poistut Orbista ja se jää taustalle, näytä kompakti kelluva Orbi-pallo automaattisesti muiden sovellusten päällä.",
+                ),
+                checked = settings.autoMinimizePopupOnBackground,
+                testTag = "auto_minimize_popup_on_bg_switch",
+                onCheckedChange = { onUpdateSettings(settings.copy(autoMinimizePopupOnBackground = it)) },
+            )
+        }
+    }
+
+    SystemInstructionsSettingsSection(
+        settings = settings,
+        accessibilityEnabled = state.accessibilityEnabled,
+        lang = lang,
+        onUpdateSettings = onUpdateSettings,
+    )
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun SystemInstructionsSettingsSection(
+    settings: Settings,
+    accessibilityEnabled: Boolean,
+    lang: Lang,
+    onUpdateSettings: (Settings) -> Unit,
+) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    var selectedTab by rememberSaveable { mutableStateOf("local") } // "local" or "cloud"
+    val isLocal = selectedTab == "local"
+
+    val defaultText = remember(isLocal, accessibilityEnabled) {
+        if (isLocal) {
+            SystemPrompt.defaultLocalTemplate(accessibilityEnabled = true)
+        } else {
+            SystemPrompt.defaultCloudTemplate()
+        }
+    }
+    val savedCustom = if (isLocal) settings.customLocalPrompt else settings.customCloudPrompt
+    val isCustomActive = savedCustom.isNotBlank()
+    val activeText = if (isCustomActive) savedCustom else defaultText
+
+    var draft by remember(selectedTab, savedCustom) { mutableStateOf(activeText) }
+    var feedback by remember(selectedTab) { mutableStateOf<String?>(null) }
+
+    val exportFileName = if (isLocal) "orbi-local-instructions.txt" else "orbi-cloud-instructions.txt"
+    val exportFile = remember(exportFileName, draft) {
+        AiCodeFile(
+            fileName = exportFileName,
+            language = "text",
+            mimeType = "text/plain",
+            content = draft,
+            explicitName = true,
+            isWebPreviewable = false,
+            isSvg = false,
+        )
+    }
+    val artifactActions = rememberPlatformArtifactActions(file = exportFile, lang = lang)
+    val launchImport = rememberTextFileImportLauncher(
+        onLoaded = { imported ->
+            val trimmed = imported.trim()
+            draft = trimmed
+            val updated = if (isLocal) {
+                settings.copy(customLocalPrompt = trimmed)
+            } else {
+                settings.copy(customCloudPrompt = trimmed)
+            }
+            onUpdateSettings(updated)
+            feedback = lang.t("Imported & saved ✓", "Tuotu ja tallennettu ✓")
+        },
+        onError = { err ->
+            feedback = err
+        },
+    )
+
+    val hasUnsavedChanges = draft.trim() != activeText.trim()
+
+    DesktopSettingsSection(
+        title = lang.t("System Instructions & Prompts", "Järjestelmäohjeet & kehotteet"),
+    ) {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                Text(
+                    text = lang.t(
+                        "View, edit, download, or import AI prompts",
+                        "Katso, muokkaa, lataa tai tuo AI-ohjeita",
+                    ),
+                    style = MaterialTheme.typography.bodyMedium.copy(fontWeight = FontWeight.Medium),
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                val summary = buildList {
+                    if (settings.customLocalPrompt.isNotBlank()) add(lang.t("Local: Custom", "Paikallinen: Mukautettu"))
+                    if (settings.customCloudPrompt.isNotBlank()) add(lang.t("Cloud: Custom", "Pilvi: Mukautettu"))
+                }.joinToString(" · ").ifEmpty {
+                    lang.t("Using built-in defaults", "Käytössä oletusohjeet")
+                }
+                Text(
+                    text = summary,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+            DesktopPillActionButton(
+                label = if (expanded) lang.t("Hide", "Piilota") else lang.t("View", "Avaa"),
+                onClick = { expanded = !expanded },
+                modifier = Modifier.testTag("toggle_system_instructions_button"),
+            )
+        }
+
+        AnimatedVisibility(
+            visible = expanded,
+            enter = expandVertically() + fadeIn(),
+            exit = shrinkVertically() + fadeOut(),
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(top = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(10.dp),
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    listOf(
+                        "local" to lang.t("Local AI / OrbiTools", "Paikallinen AI / OrbiTools"),
+                        "cloud" to lang.t("Cloud AI", "Pilvi-AI"),
+                    ).forEach { (id, label) ->
+                        val active = selectedTab == id
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(10.dp))
+                                .background(
+                                    if (active) MaterialTheme.colorScheme.primaryContainer
+                                    else MaterialTheme.colorScheme.surfaceVariant.copy(alpha = 0.6f),
+                                )
+                                .border(
+                                    width = 1.dp,
+                                    color = if (active) MaterialTheme.colorScheme.primary
+                                    else MaterialTheme.colorScheme.outline.copy(alpha = 0.5f),
+                                    shape = RoundedCornerShape(10.dp),
+                                )
+                                .clickable { selectedTab = id }
+                                .padding(horizontal = 12.dp, vertical = 7.dp)
+                                .testTag("prompt_tab_$id"),
+                        ) {
+                            Text(
+                                text = label,
+                                style = MaterialTheme.typography.labelMedium.copy(
+                                    fontWeight = if (active) FontWeight.SemiBold else FontWeight.Medium,
+                                ),
+                                color = if (active) MaterialTheme.colorScheme.primary
+                                else MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+
+                    Spacer(Modifier.weight(1f))
+
+                    Text(
+                        text = if (isCustomActive) lang.t("Custom", "Mukautettu") else lang.t("Default", "Oletus"),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (isCustomActive) MaterialTheme.colorScheme.primary
+                        else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+
+                Text(
+                    text = if (isLocal) {
+                        lang.t(
+                            "Placeholders: {lang}, {notes}, {modeRules}. Keep [[TOOL:name|{json}]] format so OrbiTools keeps working.",
+                            "Muuttujat: {lang}, {notes}, {modeRules}. Säilytä [[TOOL:name|{json}]]-muoto, jotta OrbiTools toimii.",
+                        )
+                    } else {
+                        lang.t(
+                            "Placeholders: {model}, {maker}, {voiceRule}, {accessibility}, {language}, {memory}.",
+                            "Muuttujat: {model}, {maker}, {voiceRule}, {accessibility}, {language}, {memory}.",
+                        )
+                    },
+                    style = MaterialTheme.typography.labelSmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+
+                OutlinedTextField(
+                    value = draft,
+                    onValueChange = {
+                        draft = it
+                        feedback = null
+                    },
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .heightIn(min = 170.dp, max = 280.dp)
+                        .testTag("system_instructions_editor"),
+                    textStyle = MaterialTheme.typography.bodySmall.copy(
+                        fontFamily = JetBrainsMonoFontFamily,
+                    ),
+                    shape = RoundedCornerShape(12.dp),
+                )
+
+                FlowRow(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    DesktopPillActionButton(
+                        label = lang.t("Save", "Tallenna"),
+                        onClick = {
+                            val trimmed = draft.trim()
+                            val toStore = if (trimmed == defaultText.trim()) "" else trimmed
+                            onUpdateSettings(
+                                if (isLocal) settings.copy(customLocalPrompt = toStore)
+                                else settings.copy(customCloudPrompt = toStore),
+                            )
+                            feedback = lang.t("Saved ✓", "Tallennettu ✓")
+                        },
+                        enabled = hasUnsavedChanges,
+                        modifier = Modifier.testTag("save_system_instructions_button"),
+                    )
+
+                    DesktopPillActionButton(
+                        label = lang.t("Download .txt", "Lataa .txt"),
+                        onClick = {
+                            artifactActions.saveFile(exportFile) { ok ->
+                                feedback = if (ok) {
+                                    lang.t("Saved $exportFileName ✓", "Tallennettu $exportFileName ✓")
+                                } else {
+                                    lang.t("Download failed", "Tallennus epäonnistui")
+                                }
+                            }
+                        },
+                        modifier = Modifier.testTag("download_system_instructions_button"),
+                    )
+
+                    DesktopPillActionButton(
+                        label = lang.t("Import .txt", "Tuo .txt"),
+                        onClick = launchImport,
+                        modifier = Modifier.testTag("import_system_instructions_button"),
+                    )
+
+                    if (isCustomActive || hasUnsavedChanges) {
+                        DesktopPillActionButton(
+                            label = lang.t("Reset default", "Palauta oletus"),
+                            onClick = {
+                                draft = defaultText
+                                onUpdateSettings(
+                                    if (isLocal) settings.copy(customLocalPrompt = "")
+                                    else settings.copy(customCloudPrompt = ""),
+                                )
+                                feedback = lang.t("Reset to default ✓", "Palautettu oletus ✓")
+                            },
+                            modifier = Modifier.testTag("reset_system_instructions_button"),
+                        )
+                    }
+                }
+
+                feedback?.let { msg ->
+                    Text(
+                        text = msg,
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
         }
     }
 }

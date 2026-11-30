@@ -30,6 +30,12 @@ expect fun rememberFileImportLauncher(
 ): () -> Unit
 
 @Composable
+expect fun rememberTextFileImportLauncher(
+    onLoaded: (String) -> Unit,
+    onError: (String) -> Unit = {},
+): () -> Unit
+
+@Composable
 expect fun rememberFolderPickerLauncher(
     onPicked: (String) -> Unit,
 ): () -> Unit

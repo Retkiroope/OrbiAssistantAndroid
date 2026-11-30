@@ -496,6 +496,9 @@ data class Ask(
     val onStep: (String) -> Unit = {},
     val onStreamText: (String) -> Unit = {},
     val onStreamThinking: (String) -> Unit = {},
+    val isCancelled: () -> Boolean = { false },
+    val customLocalPrompt: String = "",
+    val customCloudPrompt: String = "",
 )
 
 interface Brain {
@@ -504,6 +507,6 @@ interface Brain {
     fun respond(ask: Ask): Reply
 
     companion object {
-        const val MAX_ROUNDS = 10
+        const val MAX_ROUNDS = 80
     }
 }

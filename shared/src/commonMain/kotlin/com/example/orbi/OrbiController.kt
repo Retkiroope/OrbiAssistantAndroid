@@ -97,6 +97,7 @@ interface OrbiController {
     fun desktopRemoveTrustedFolder(path: String) {}
     fun desktopStartRemoteServer(port: Int? = null) {}
     fun desktopStopRemoteServer() {}
+    fun desktopReconnectBridge() {}
     fun desktopRegenerateRemotePin() {}
     fun desktopDisconnectAllRemoteClients() {}
     fun desktopRefreshUsage() {}

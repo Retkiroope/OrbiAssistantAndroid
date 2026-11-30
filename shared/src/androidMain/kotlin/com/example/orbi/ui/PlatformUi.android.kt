@@ -161,6 +161,42 @@ actual fun rememberFileImportLauncher(
 }
 
 @Composable
+actual fun rememberTextFileImportLauncher(
+    onLoaded: (String) -> Unit,
+    onError: (String) -> Unit,
+): () -> Unit {
+    val ctx = LocalContext.current
+    val currentOnLoaded by rememberUpdatedState(onLoaded)
+    val currentOnError by rememberUpdatedState(onError)
+    val launcher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument(),
+    ) { uri ->
+        if (uri == null) return@rememberLauncherForActivityResult
+        runCatching {
+            val raw = ctx.contentResolver.openInputStream(uri)?.use { stream ->
+                val buf = ByteArray(65536)
+                val read = stream.read(buf)
+                if (read <= 0) "" else String(buf, 0, read, Charsets.UTF_8)
+            }.orEmpty()
+            if (raw.isBlank()) {
+                currentOnError("File is empty.")
+            } else {
+                currentOnLoaded(raw)
+            }
+        }.onFailure { err ->
+            currentOnError(err.message ?: "Failed to read file.")
+        }
+    }
+    return remember(launcher) {
+        {
+            runCatching {
+                launcher.launch(arrayOf("text/*", "application/octet-stream", "*/*"))
+            }
+        }
+    }
+}
+
+@Composable
 actual fun rememberFolderPickerLauncher(
     onPicked: (String) -> Unit,
 ): () -> Unit = {}

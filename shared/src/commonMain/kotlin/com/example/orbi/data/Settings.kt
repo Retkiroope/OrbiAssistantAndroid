@@ -14,7 +14,6 @@ data class Settings(
     val orbiToolsModel: String = Models.default(Provider.ORBI_TOOLS),
     val thinkingLevel: String = ThinkingLevel.AUTO.id,
     val localAiEnabled: Boolean = false,
-    val localFirstRouter: Boolean = false,
     val localUseGpu: Boolean = false,
     val localAutoUnloadMinutes: Int = 5,
     val freeOnly: Boolean = false,
@@ -29,6 +28,9 @@ data class Settings(
     val monthlyCreditBudgetUsd: Float = 40f,
     val enforceCreditCap: Boolean = true,
     val autoFallbackToFreeOnCap: Boolean = true,
+    val autoMinimizePopupOnBackground: Boolean = false,
+    val customLocalPrompt: String = "",
+    val customCloudPrompt: String = "",
 ) {
     val model: String
         get() = when (provider) {

@@ -11,7 +11,9 @@ import android.os.Looper
 import android.provider.Settings
 import android.util.Log
 import android.view.Gravity
+import android.view.View
 import android.view.WindowManager
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.ui.platform.ComposeView
 import androidx.compose.ui.platform.ViewCompositionStrategy
 import androidx.lifecycle.Lifecycle
@@ -29,6 +31,8 @@ import com.example.MainActivity
 import com.example.orbi.OrbiEngine
 import com.example.orbi.ui.AssistChipOverlay
 import com.example.ui.theme.OrbiTheme
+import java.util.concurrent.CountDownLatch
+import java.util.concurrent.TimeUnit
 import kotlin.math.roundToInt
 
 /**
@@ -47,10 +51,19 @@ object OrbiFloatingOverlay {
     private var lifecycleOwner: OverlayLifecycleOwner? = null
     private var isCurrentlyFocusable = false
 
+    private val isMinimizedState = mutableStateOf(false)
+    private val showStepsState = mutableStateOf(true)
+    private var showStepsLoaded = false
+
     // Remember user's last dragged position across popup opens
     private var savedX: Int? = null
     private var savedY: Int? = null
+    private var miniSavedX: Int? = null
+    private var miniSavedY: Int? = null
     private var preEditY: Int? = null
+
+    private const val PREF_OVERLAY_SHOW_STEPS = "overlay_show_steps"
+    private const val MINI_BUBBLE_DP = 64f
 
     val isShowing: Boolean
         get() = floatingView?.isAttachedToWindow == true
@@ -66,12 +79,22 @@ object OrbiFloatingOverlay {
         }
     }
 
-    fun show(ctx: Context, engine: OrbiEngine, silentIfNoPermission: Boolean = false) {
+    fun show(
+        ctx: Context,
+        engine: OrbiEngine,
+        silentIfNoPermission: Boolean = false,
+        startMinimized: Boolean = false,
+    ) {
         val appCtx = ctx.applicationContext
-        onMain { showOnMain(appCtx, engine, silentIfNoPermission) }
+        onMain { showOnMain(appCtx, engine, silentIfNoPermission, startMinimized) }
     }
 
-    private fun showOnMain(appCtx: Context, engine: OrbiEngine, silentIfNoPermission: Boolean) {
+    private fun showOnMain(
+        appCtx: Context,
+        engine: OrbiEngine,
+        silentIfNoPermission: Boolean,
+        startMinimized: Boolean,
+    ) {
         if (!canDraw(appCtx)) {
             if (silentIfNoPermission) return
             val intent = Intent(
@@ -107,12 +130,30 @@ object OrbiFloatingOverlay {
         }
 
         val wm = appCtx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+        if (!showStepsLoaded) {
+            showStepsLoaded = true
+            val sp = appCtx.getSharedPreferences("orbi", Context.MODE_PRIVATE)
+            showStepsState.value = sp.getBoolean(PREF_OVERLAY_SHOW_STEPS, true)
+        }
+        isMinimizedState.value = startMinimized
         val dm = appCtx.resources.displayMetrics
         val screenW = dm.widthPixels.coerceAtLeast(320)
         val screenH = dm.heightPixels.coerceAtLeast(480)
         val popupWidth = (screenW * 0.94f).roundToInt()
+        val miniPx = (MINI_BUBBLE_DP * dm.density).roundToInt().coerceAtLeast(96)
         val defaultX = (screenW - popupWidth) / 2
         val defaultY = (screenH * 0.66f).roundToInt()
+        val initialWidth = if (startMinimized) miniPx else popupWidth
+        val initialX = if (startMinimized) {
+            miniSavedX ?: (screenW - miniPx - (12f * dm.density).roundToInt())
+        } else {
+            savedX ?: defaultX
+        }
+        val initialY = if (startMinimized) {
+            miniSavedY ?: defaultY
+        } else {
+            savedY ?: defaultY
+        }
 
         val type = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
             WindowManager.LayoutParams.TYPE_APPLICATION_OVERLAY
@@ -122,15 +163,15 @@ object OrbiFloatingOverlay {
         }
 
         val params = WindowManager.LayoutParams(
-            popupWidth,
+            initialWidth,
             WindowManager.LayoutParams.WRAP_CONTENT,
             type,
             nonFocusableFlags(),
             PixelFormat.TRANSLUCENT,
         ).apply {
             gravity = Gravity.TOP or Gravity.START
-            x = savedX ?: defaultX
-            y = savedY ?: defaultY
+            x = initialX
+            y = initialY
             softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
         }
         clampToScreen(appCtx, params)
@@ -151,6 +192,10 @@ object OrbiFloatingOverlay {
                     OrbiTheme {
                         AssistChipOverlay(
                             engine = engine,
+                            isMinimized = isMinimizedState.value,
+                            showSteps = showStepsState.value,
+                            onSetMinimized = { minimized -> setMinimized(appCtx, minimized) },
+                            onToggleShowSteps = { toggleShowSteps(appCtx) },
                             onRequestFocusable = { focusable -> setFocusable(appCtx, focusable) },
                             onDrag = { dx, dy -> moveBy(appCtx, dx, dy) },
                             onClose = {
@@ -204,9 +249,68 @@ object OrbiFloatingOverlay {
             clampToScreen(appCtx, params)
 
             if (!isCurrentlyFocusable) {
+                if (isMinimizedState.value) {
+                    miniSavedX = params.x
+                    miniSavedY = params.y
+                } else {
+                    savedX = params.x
+                    savedY = params.y
+                }
+            }
+
+            val wm = appCtx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+            runCatching { wm.updateViewLayout(view, params) }
+        }
+    }
+
+    fun toggleShowSteps(ctx: Context) {
+        val appCtx = ctx.applicationContext
+        onMain {
+            val next = !showStepsState.value
+            showStepsState.value = next
+            appCtx.getSharedPreferences("orbi", Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(PREF_OVERLAY_SHOW_STEPS, next)
+                .apply()
+        }
+    }
+
+    fun setMinimized(ctx: Context, minimized: Boolean) {
+        val appCtx = ctx.applicationContext
+        onMain {
+            val view = floatingView ?: return@onMain
+            val params = windowParams ?: return@onMain
+            if (!view.isAttachedToWindow) {
+                dismissOnMain(appCtx)
+                return@onMain
+            }
+            if (isMinimizedState.value == minimized) return@onMain
+
+            val dm = appCtx.resources.displayMetrics
+            val screenW = dm.widthPixels.coerceAtLeast(320)
+            val miniPx = (MINI_BUBBLE_DP * dm.density).roundToInt().coerceAtLeast(96)
+
+            if (minimized) {
                 savedX = params.x
                 savedY = params.y
+                isCurrentlyFocusable = false
+                preEditY = null
+                params.flags = nonFocusableFlags()
+                params.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                isMinimizedState.value = true
+                params.width = miniPx
+                params.x = miniSavedX ?: (screenW - miniPx - (12f * dm.density).roundToInt())
+                params.y = miniSavedY ?: params.y
+            } else {
+                miniSavedX = params.x
+                miniSavedY = params.y
+                isMinimizedState.value = false
+                val popupW = (screenW * 0.94f).roundToInt()
+                params.width = popupW
+                params.x = savedX ?: ((screenW - popupW) / 2)
+                params.y = savedY ?: params.y
             }
+            clampToScreen(appCtx, params)
 
             val wm = appCtx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
             runCatching { wm.updateViewLayout(view, params) }
@@ -249,6 +353,92 @@ object OrbiFloatingOverlay {
 
             val wm = appCtx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
             runCatching { wm.updateViewLayout(view, params) }
+        }
+    }
+
+    /**
+     * Temporarily hides and makes the floating overlay 100% touch-transparent (`FLAG_NOT_TOUCHABLE`,
+     * `alpha = 0f`, `View.INVISIBLE`) while an Accessibility gesture (tap, swipe, scroll, or drag)
+     * is dispatched so Android 12–16's untrusted-touch filter NEVER blocks synthetic touches behind
+     * the popup, then restores visibility and normal flags immediately after.
+     */
+    fun setTouchPassThroughSync(ctx: Context, passThrough: Boolean) {
+        val appCtx = ctx.applicationContext
+        var changed = false
+        val applyFlags = Runnable {
+            val view = floatingView ?: return@Runnable
+            val params = windowParams ?: return@Runnable
+            if (!view.isAttachedToWindow) return@Runnable
+            val desiredFlags = if (passThrough) {
+                nonFocusableFlags() or WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE
+            } else if (isCurrentlyFocusable) {
+                focusableFlags()
+            } else {
+                nonFocusableFlags()
+            }
+            val desiredAlpha = if (passThrough) 0f else 1f
+            val desiredVis = if (passThrough) View.INVISIBLE else View.VISIBLE
+            if (params.flags != desiredFlags || params.alpha != desiredAlpha || view.visibility != desiredVis) {
+                params.flags = desiredFlags
+                params.alpha = desiredAlpha
+                view.visibility = desiredVis
+                val wm = appCtx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                runCatching { wm.updateViewLayout(view, params) }
+                changed = true
+            }
+        }
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            applyFlags.run()
+        } else {
+            val latch = CountDownLatch(1)
+            mainHandler.post {
+                try {
+                    applyFlags.run()
+                } finally {
+                    latch.countDown()
+                }
+            }
+            runCatching { latch.await(250L, TimeUnit.MILLISECONDS) }
+            // Give SurfaceFlinger ~55ms to commit the hidden/pass-through layer before dispatchGesture fires
+            if (passThrough && changed) {
+                runCatching { Thread.sleep(55L) }
+            }
+        }
+    }
+
+    /**
+     * Shifts the floating popup out of the way if either endpoint of a drag/tap falls inside
+     * its current screen bounds.
+     */
+    fun avoidPointsIfCovering(ctx: Context, x1: Float, y1: Float, x2: Float, y2: Float) {
+        val appCtx = ctx.applicationContext
+        onMain {
+            val view = floatingView ?: return@onMain
+            val params = windowParams ?: return@onMain
+            if (!view.isAttachedToWindow) return@onMain
+
+            val vw = view.width.takeIf { it > 0 } ?: params.width
+            val vh = view.height.takeIf { it > 0 } ?: (appCtx.resources.displayMetrics.heightPixels * 0.24f).roundToInt()
+            val margin = (24f * appCtx.resources.displayMetrics.density).roundToInt()
+            val left = (params.x - margin).toFloat()
+            val top = (params.y - margin).toFloat()
+            val right = (params.x + vw + margin).toFloat()
+            val bottom = (params.y + vh + margin).toFloat()
+
+            val covers1 = x1 in left..right && y1 in top..bottom
+            val covers2 = x2 in left..right && y2 in top..bottom
+            if (covers1 || covers2) {
+                val screenH = appCtx.resources.displayMetrics.heightPixels.coerceAtLeast(480)
+                val avgY = (y1 + y2) / 2f
+                params.y = if (avgY > screenH * 0.5f) {
+                    (screenH * 0.06f).roundToInt()
+                } else {
+                    (screenH * 0.74f).roundToInt()
+                }
+                clampToScreen(appCtx, params)
+                val wm = appCtx.getSystemService(Context.WINDOW_SERVICE) as WindowManager
+                runCatching { wm.updateViewLayout(view, params) }
+            }
         }
     }
 
@@ -299,6 +489,7 @@ object OrbiFloatingOverlay {
         windowParams = null
         lifecycleOwner = null
         isCurrentlyFocusable = false
+        isMinimizedState.value = false
         preEditY = null
 
         if (view != null) {
@@ -314,6 +505,18 @@ object OrbiFloatingOverlay {
         val dm = appCtx.resources.displayMetrics
         val screenW = dm.widthPixels.coerceAtLeast(320)
         val screenH = dm.heightPixels.coerceAtLeast(480)
+        if (isMinimizedState.value) {
+            val miniPx = (MINI_BUBBLE_DP * dm.density).roundToInt().coerceAtLeast(96)
+            params.width = miniPx
+            val pad = (4f * dm.density).roundToInt()
+            val minX = pad
+            val maxX = (screenW - miniPx - pad).coerceAtLeast(minX)
+            val minY = (screenH * 0.05f).roundToInt()
+            val maxY = (screenH - miniPx - (24f * dm.density).roundToInt()).coerceAtLeast(minY)
+            params.x = params.x.coerceIn(minX, maxX)
+            params.y = params.y.coerceIn(minY, maxY)
+            return
+        }
         val popupW = (screenW * 0.94f).roundToInt()
         params.width = popupW
         val minX = -(popupW / 3)

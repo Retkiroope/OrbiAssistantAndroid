@@ -157,22 +157,12 @@ class DesktopOrbiController(
         connectOrFallback()
     }
 
+    private val bridgeReconnecting = java.util.concurrent.atomic.AtomicBoolean(false)
+
     private fun connectOrFallback() {
         scope.launch {
-            val hs = withContext(Dispatchers.IO) { bridge.startHost() }
-            if (hs != null) {
-                _uiState.update {
-                    it.copy(
-                        desktop = it.desktop.copy(
-                            bridgeConnected = true,
-                            bridgeStatus = "${hs.host.ifBlank { "127.0.0.1" }}:${hs.port}" +
-                                hs.version.takeIf { v -> v.isNotBlank() }?.let { v -> " · v$v" }.orEmpty(),
-                        )
-                    )
-                }
-                syncInitialHostState()
-                startHostSseLoop()
-            } else {
+            val ok = reconnectBridgeInternal(isInitial = true)
+            if (!ok) {
                 // Standalone fallback: reopen last local chat if enabled
                 val s = _uiState.value.settings
                 if (s.reopenLastChat) {
@@ -190,6 +180,61 @@ class DesktopOrbiController(
                     )
                 }
             }
+        }
+    }
+
+    override fun desktopReconnectBridge() {
+        scope.launch {
+            _uiState.update {
+                it.copy(desktop = it.desktop.copy(bridgeStatus = "Reconnecting engine…"))
+            }
+            val ok = reconnectBridgeInternal(isInitial = false)
+            if (!ok) {
+                _uiState.update {
+                    it.copy(
+                        desktop = it.desktop.copy(
+                            bridgeConnected = false,
+                            bridgeStatus = "Engine offline · Click Reconnect",
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    private suspend fun ensureBridgeAlive(): Boolean {
+        if (bridge.isRunning) return true
+        return reconnectBridgeInternal(isInitial = false)
+    }
+
+    private suspend fun reconnectBridgeInternal(isInitial: Boolean): Boolean {
+        if (!bridgeReconnecting.compareAndSet(false, true)) {
+            repeat(20) {
+                delay(150L)
+                if (!bridgeReconnecting.get()) return bridge.isRunning
+            }
+            return bridge.isRunning
+        }
+        return try {
+            val hs = withContext(Dispatchers.IO) { bridge.startHost() }
+            if (hs != null) {
+                _uiState.update {
+                    it.copy(
+                        desktop = it.desktop.copy(
+                            bridgeConnected = true,
+                            bridgeStatus = "${hs.host.ifBlank { "127.0.0.1" }}:${hs.port}" +
+                                hs.version.takeIf { v -> v.isNotBlank() }?.let { v -> " · v$v" }.orEmpty(),
+                        )
+                    )
+                }
+                syncInitialHostState()
+                startHostSseLoop()
+                true
+            } else {
+                false
+            }
+        } finally {
+            bridgeReconnecting.set(false)
         }
     }
 
@@ -223,9 +268,40 @@ class DesktopOrbiController(
     private fun startHostSseLoop() {
         sseJob?.cancel()
         sseJob = scope.launch(Dispatchers.IO) {
-            while (isActive && bridge.isRunning) {
+            var respawnAttempts = 0
+            while (isActive) {
+                if (!bridge.isRunning) {
+                    if (respawnAttempts >= 3) break
+                    respawnAttempts++
+                    _uiState.update {
+                        it.copy(
+                            desktop = it.desktop.copy(
+                                bridgeConnected = false,
+                                bridgeStatus = "Reconnecting engine ($respawnAttempts/3)…",
+                            )
+                        )
+                    }
+                    delay(1500L)
+                    val hs = runCatching { bridge.startHost() }.getOrNull()
+                    if (hs != null) {
+                        respawnAttempts = 0
+                        _uiState.update {
+                            it.copy(
+                                desktop = it.desktop.copy(
+                                    bridgeConnected = true,
+                                    bridgeStatus = "${hs.host.ifBlank { "127.0.0.1" }}:${hs.port}" +
+                                        hs.version.takeIf { v -> v.isNotBlank() }?.let { v -> " · v$v" }.orEmpty(),
+                                )
+                            )
+                        }
+                        syncInitialHostState()
+                    } else {
+                        continue
+                    }
+                }
                 val exit = bridge.streamEvents(
                     onConnected = {
+                        respawnAttempts = 0
                         _uiState.update {
                             it.copy(desktop = it.desktop.copy(bridgeConnected = true))
                         }
@@ -234,7 +310,7 @@ class DesktopOrbiController(
                         handleBridgeEvent(evType, obj)
                     },
                 )
-                if (exit is DesktopSseExit.Cancelled || !bridge.isRunning) break
+                if (exit is DesktopSseExit.Cancelled) break
                 delay(1500L)
             }
             if (!_uiState.value.desktop.bridgeConnected) return@launch
@@ -242,7 +318,7 @@ class DesktopOrbiController(
                 it.copy(
                     desktop = it.desktop.copy(
                         bridgeConnected = false,
-                        bridgeStatus = "Engine disconnected · Standalone mode",
+                        bridgeStatus = "Engine disconnected · Click Reconnect",
                     )
                 )
             }
@@ -1117,15 +1193,17 @@ class DesktopOrbiController(
 
         if (bridge.isRunning) {
             scope.launch(Dispatchers.IO) {
-                if (settings.lang != prev.lang) bridge.setLanguage(settings.lang.code)
-                if (settings.voiceOn != prev.voiceOn) bridge.setMuted(!settings.voiceOn)
-                if (settings.reviewSpeech != prev.reviewSpeech) bridge.setDesktopSetting("review_speech", settings.reviewSpeech)
-                if (settings.readTypedReplies != prev.readTypedReplies) bridge.setDesktopSetting("read_typed_replies", settings.readTypedReplies)
-                if (settings.reopenLastChat != prev.reopenLastChat) bridge.setDesktopSetting("reopen_last_chat", settings.reopenLastChat)
-                if (settings.freeOnly != prev.freeOnly) bridge.setDesktopSetting("free_only", settings.freeOnly)
-                if (settings.speechRate != prev.speechRate) {
-                    val speedPct = ((settings.speechRate - 1.0f) * 100f).roundToInt().coerceIn(-50, 50)
-                    bridge.setDesktopSetting("speed", speedPct)
+                runCatching {
+                    if (settings.lang != prev.lang) bridge.setLanguage(settings.lang.code)
+                    if (settings.voiceOn != prev.voiceOn) bridge.setMuted(!settings.voiceOn)
+                    if (settings.reviewSpeech != prev.reviewSpeech) bridge.setDesktopSetting("review_speech", settings.reviewSpeech)
+                    if (settings.readTypedReplies != prev.readTypedReplies) bridge.setDesktopSetting("read_typed_replies", settings.readTypedReplies)
+                    if (settings.reopenLastChat != prev.reopenLastChat) bridge.setDesktopSetting("reopen_last_chat", settings.reopenLastChat)
+                    if (settings.freeOnly != prev.freeOnly) bridge.setDesktopSetting("free_only", settings.freeOnly)
+                    if (settings.speechRate != prev.speechRate) {
+                        val speedPct = ((settings.speechRate - 1.0f) * 100f).roundToInt().coerceIn(-50, 50)
+                        bridge.setDesktopSetting("speed", speedPct)
+                    }
                 }
             }
         }
@@ -1445,8 +1523,9 @@ class DesktopOrbiController(
     }
 
     override fun openChat(chat: Chat) {
-        if (bridge.isRunning) {
+        if (bridge.isRunning || chat.turns.isEmpty()) {
             scope.launch(Dispatchers.IO) {
+                if (!ensureBridgeAlive()) return@launch
                 val res = runCatching { bridge.openChat(chat.id) }.getOrNull()
                 val msgs = res?.optJSONArray("messages")
                 if (msgs != null) {
@@ -1469,8 +1548,9 @@ class DesktopOrbiController(
     }
 
     override fun deleteChat(chat: Chat) {
-        if (bridge.isRunning) {
+        if (bridge.isRunning || chat.turns.isEmpty()) {
             scope.launch(Dispatchers.IO) {
+                if (!ensureBridgeAlive()) return@launch
                 runCatching { bridge.deleteChat(chat.id) }
                 runCatching { bridge.fetchChats() }.getOrNull()?.let(::applyBridgeSavedChats)
             }
@@ -1624,6 +1704,7 @@ class DesktopOrbiController(
             pcRemoteManager.stop()
             return
         }
+        com.example.orbi.core.OkHttpPost.cancelAll()
         activeJob?.cancel()
         activeJob = null
         if (bridge.isRunning) {
@@ -1977,8 +2058,8 @@ class DesktopOrbiController(
     }
 
     override fun desktopSetHostSetting(key: String, value: Any) {
-        if (!bridge.isRunning) return
         scope.launch(Dispatchers.IO) {
+            if (!ensureBridgeAlive()) return@launch
             val updated = runCatching { bridge.setDesktopSetting(key, value) }.getOrNull()
             if (updated != null && updated.length() > 0) applyBridgeDesktopSettings(updated)
             if (key == "remote_autostart") {
@@ -2053,15 +2134,15 @@ class DesktopOrbiController(
     }
 
     override fun desktopStartRemoteServer(port: Int?) {
-        if (!bridge.isRunning) return
         scope.launch(Dispatchers.IO) {
+            if (!ensureBridgeAlive()) return@launch
             runCatching { bridge.startRemote(port) }.getOrNull()?.let(::applyBridgeRemoteStatus)
         }
     }
 
     override fun desktopStopRemoteServer() {
-        if (!bridge.isRunning) return
         scope.launch(Dispatchers.IO) {
+            if (!ensureBridgeAlive()) return@launch
             runCatching { bridge.stopRemote() }.getOrNull()?.let(::applyBridgeRemoteStatus)
         }
     }

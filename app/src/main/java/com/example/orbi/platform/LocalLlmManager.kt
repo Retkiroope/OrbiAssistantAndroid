@@ -569,6 +569,35 @@ class LocalLlmManager(private val appContext: Context) {
 
     // ---- Prompt Execution + Offline Phone Tool Calling ----
 
+    /**
+     * Asynchronously pre-warms the local model into RAM on [lmDispatcher] so loading overlaps
+     * in parallel with fast actions (e.g. reading the screen or speech draft review).
+     * Idempotent: no-op if already loaded or currently loading, and still schedules auto-unload.
+     */
+    fun prewarm(
+        modelId: String,
+        useGpu: Boolean,
+        autoUnloadMinutes: Int,
+        lang: Lang,
+    ) {
+        val snap = _state.value
+        if (snap.isLoaded && snap.loadedModelId == modelId) return
+        if (snap.isLoading) return
+        if (!hasModelFile(modelId)) return
+        idleUnloadJob?.cancel()
+        idleUnloadJob = null
+        managerScope.launch {
+            engineMutex.withLock {
+                runCatching {
+                    ensureLoadedLocked(modelId, useGpu, lang) { /* silent parallel prewarm */ }
+                }
+                if (!busyGenerating) {
+                    scheduleIdleUnload(autoUnloadMinutes)
+                }
+            }
+        }
+    }
+
     suspend fun respond(
         ask: Ask,
         modelId: String,
@@ -635,6 +664,7 @@ class LocalLlmManager(private val appContext: Context) {
                 } else null
 
                 for (round in 1..MAX_LOCAL_TOOL_ROUNDS) {
+                    if (ask.isCancelled()) throw CancellationException("Stopped by user")
                     val rawBuilder = StringBuilder()
                     var hideStreamForTool = false
                     conv.sendMessageAsync(currentInput).collect { chunk ->
@@ -668,6 +698,7 @@ class LocalLlmManager(private val appContext: Context) {
 
                     val roundResults = mutableListOf<String>()
                     for ((toolName, argsJson) in toolCalls) {
+                        if (ask.isCancelled()) throw CancellationException("Stopped by user")
                         ask.onStep(PhoneTools.step(toolName, ask.lang))
                         val res = withContext(Dispatchers.IO) { tools.run(toolName, argsJson) }
                         roundResults.add("$toolName -> $res")
@@ -685,8 +716,39 @@ class LocalLlmManager(private val appContext: Context) {
                     }
 
                     ask.onStep(ask.lang.t("Summarizing result…", "Kootaan vastausta…"))
-                    currentInput = "Tool results:\n${roundResults.joinToString("\n")}\n\n" +
-                        "Reply concisely to the user in ${if (ask.lang == Lang.FI) "Finnish" else "English"} based on these tool results. Do not output [[TOOL:...]] unless another action is strictly needed."
+                    // Summarize live tool results in a fresh zero-history conversation so previous
+                    // screen scans / clipboard / status turns in chat history never bleed into the answer.
+                    val langName = if (ask.lang == Lang.FI) "Finnish" else "English"
+                    val summarySys = "You are OrbiTools Smart, a concise on-device Android assistant. " +
+                        "Always reply in plain, natural $langName. " +
+                        "Use ONLY the current tool output below to answer the user concisely. " +
+                        "Do NOT mention or repeat anything that is not in the current tool output."
+                    val summaryConv = eng.createConversation(
+                        ConversationConfig(
+                            systemInstruction = Contents.of(summarySys),
+                            samplerConfig = SamplerConfig(topK = 24, topP = 0.9, temperature = 0.2),
+                        )
+                    )
+                    activeConversation = summaryConv
+                    val summaryInput = "User asked: \"${ask.text}\"\nCurrent tool output:\n" +
+                        "${roundResults.joinToString("\n").take(3500)}\n\n" +
+                        "Answer concisely in $langName based ONLY on this current tool output."
+                    val sumBuilder = StringBuilder()
+                    try {
+                        summaryConv.sendMessageAsync(summaryInput).collect { chunk ->
+                            val piece = chunk.toString()
+                            sumBuilder.append(piece)
+                            tracker?.onTextDelta(piece)
+                        }
+                        tracker?.flushFinalPreview()
+                    } finally {
+                        activeConversation = conv
+                        runCatching { summaryConv.close() }
+                    }
+                    val (sumThought, sumCleaned) = extractThinkBlock(sumBuilder.toString().trim())
+                    if (!sumThought.isNullOrBlank()) collectedThinking.add(sumThought)
+                    finalOutput = sumCleaned.ifBlank { toolResultLog.joinToString("\n") }
+                    break
                 }
             } catch (e: CancellationException) {
                 runCatching { conv.cancelProcess() }
@@ -751,8 +813,8 @@ class LocalLlmManager(private val appContext: Context) {
             val langName = if (lang == Lang.FI) "Finnish" else "English"
             val sys = "You are OrbiTools Smart, a concise on-device Android assistant. " +
                 "Always reply in plain, natural $langName. " +
-                "Summarize the tool output directly to answer the user's question in 1–4 short sentences " +
-                "(or a few crisp bullets if helpful). Do NOT dump every raw UI button or label."
+                "Summarize ONLY the current tool output below to answer the user's question in 1–4 short sentences " +
+                "(or a few crisp bullets if helpful). Do NOT invent items not in the output and do NOT dump every raw UI button or label."
             val conv = eng.createConversation(
                 ConversationConfig(
                     systemInstruction = Contents.of(sys),
@@ -831,52 +893,23 @@ class LocalLlmManager(private val appContext: Context) {
     ): String {
         val langName = if (ask.lang == Lang.FI) "Finnish" else "English"
         val notesLine = if (ask.notes.isNotEmpty()) {
-            "\nUser notes: " + ask.notes.takeLast(6).joinToString("; ")
+            "User notes: " + ask.notes.takeLast(6).joinToString("; ")
         } else ""
-        val screenTools = if (ask.accessibilityEnabled) {
-            "read_screen{}, tap_screen{\"target\":str}, long_press_screen{\"target\":str}, " +
-                "type_text{\"text\":str,\"field\":str,\"submit\":bool}, paste_text{\"field\":str,\"submit\":bool}, " +
-                "clear_text_field{\"field\":str}, scroll_screen{\"direction\":\"down\"|\"up\"}, " +
-                "swipe_screen{\"direction\":\"left\"|\"right\"|\"up\"|\"down\"}, " +
-                "press_home{}, press_back{}, open_recents{}, open_notifications{}, open_quick_settings{}, lock_screen{}"
-        } else ""
-
-        return buildString {
-            append("You are Orbi, a concise on-device Android phone assistant. Always reply in $langName.")
-            append(notesLine)
-            append("\n\nYou can control the phone by outputting one or more tool markers on their own line in EXACT format:\n")
-            append("[[TOOL:tool_name|{\"arg\":\"value\"}]]\n")
-            append("Available tools:\n")
-            append("- open_app{\"name\":str}\n")
-            append("- play_on_spotify{\"query\":str} (use when user asks to play a specific song/artist/playlist on Spotify)\n")
-            append("- play_on_youtube{\"query\":str}\n")
-            append("- web_search_in_browser{\"query\":str}\n")
-            append("- open_website{\"url\":str}\n")
-            append("- set_volume{\"percent\":0..100}, volume_adjust{\"direction\":\"up\"|\"down\"}\n")
-            append("- media_control{\"action\":\"play\"|\"pause\"|\"next\"|\"previous\"|\"stop\"}\n")
-            append("- toggle_flashlight{\"mode\":\"on\"|\"off\"|\"toggle\"}\n")
-            append("- set_timer{\"seconds\":int,\"label\":str}, set_alarm{\"hour\":0..23,\"minute\":0..59}\n")
-            append("- open_settings{\"page\":\"wifi\"|\"bluetooth\"|\"display\"|\"sound\"|\"battery\"|\"apps\"|\"main\"}\n")
-            append("- calculate{\"expression\":str}, clipboard_read{}, clipboard_write{\"text\":str}, get_datetime{}, system_status{}\n")
-            append("- remember{\"fact\":str}, recall{}, flip_coin{}, roll_dice{\"sides\":int}\n")
-            if (screenTools.isNotEmpty()) append("- $screenTools\n")
-            when {
-                allowCloudEscalation -> append(
-                    "ROUTING RULES: You are the fast on-device router in front of a powerful cloud AI. " +
-                        "If the user asks for a phone action or device command, output ONLY the needed [[TOOL:...]] line(s) with valid JSON. " +
-                        "If it is a very short casual greeting or simple local question you are 100% certain of, answer briefly in $langName. " +
-                        "For complex questions, coding, writing, analysis, current events, news, weather, detailed advice, or anything you are not confident about, output ONLY: $ESCALATE_MARKER"
-                )
-                toolFocused -> append(
-                    "ORBITOOLS SMART MODE: Your primary job is to translate natural user requests into Orbi phone tool calls and execute them. " +
-                        "Whenever the user wants to control the phone, open/play media, type/paste/tap on screen, calculate, set timers/alarms, or check device info, output ONLY the exact [[TOOL:...]] line(s) with valid JSON (you may output multiple lines in order for multi-step commands). " +
-                        "If no phone tool applies, give a short, helpful offline answer in $langName."
-                )
-                else -> append(
-                    "Rules: If the user asks to perform a phone action, output ONLY the needed [[TOOL:...]] line(s) with valid JSON. Otherwise answer briefly and clearly in $langName."
-                )
-            }
+        val modeRules = if (toolFocused) {
+            "ORBITOOLS SMART MODE: Your primary job is to translate natural user requests into Orbi phone tool calls and execute them. " +
+                "Whenever the user wants to control the phone, open/play media, type/paste/tap on screen, calculate, set timers/alarms, or check device info, output ONLY the exact [[TOOL:...]] line(s) with valid JSON (you may output multiple lines in order for multi-step commands). " +
+                "If no phone tool applies, give a short, helpful offline answer in $langName."
+        } else {
+            "Rules: If the user asks to perform a phone action, output ONLY the needed [[TOOL:...]] line(s) with valid JSON. Otherwise answer briefly and clearly in $langName."
         }
+        val template = ask.customLocalPrompt.trim().ifEmpty {
+            com.example.orbi.core.SystemPrompt.defaultLocalTemplate(ask.accessibilityEnabled)
+        }
+        return template
+            .replace("{lang}", langName)
+            .replace("{notes}", notesLine)
+            .replace("{modeRules}", modeRules)
+            .trim()
     }
 
     private fun buildPromptWithRecentHistory(ask: Ask): String {
@@ -906,11 +939,10 @@ class LocalLlmManager(private val appContext: Context) {
         val results = mutableListOf<Pair<String, JSONObject>>()
         TOOL_MARKER_REGEX.findAll(text).forEach { m ->
             val name = m.groupValues[1].trim().lowercase().replace('-', '_')
-            val rawJson = m.groupValues[2].trim().ifEmpty { "{}" }
-            if (name in toolMap) {
-                val obj = runCatching { JSONObject(rawJson) }.getOrElse { JSONObject() }
-                results.add(name to obj)
-            }
+            val rawArg = m.groupValues.getOrNull(2)?.trim().orEmpty()
+            val spec = toolMap[name] ?: return@forEach
+            val obj = parseToolArgPayload(rawArg, spec)
+            results.add(name to obj)
         }
         if (results.isEmpty()) {
             // Recover when a compact local model emits a bare tool name like "read-screen" or "`read_screen()`"
@@ -929,6 +961,52 @@ class LocalLlmManager(private val appContext: Context) {
         return results
     }
 
+    private fun parseToolArgPayload(rawArg: String, spec: com.example.orbi.core.ToolSpec): JSONObject {
+        if (rawArg.isEmpty()) return JSONObject()
+        if (rawArg.startsWith("{")) {
+            runCatching { return JSONObject(rawArg) }
+        }
+        // Handle key=value or key:value pairs (e.g. "name=chrome" or "from=Water, to=Fire")
+        if (rawArg.contains('=') && !rawArg.startsWith("[")) {
+            val obj = JSONObject()
+            rawArg.split(',').forEach { part ->
+                val eq = part.indexOf('=')
+                if (eq > 0) {
+                    val k = part.substring(0, eq).trim().trim('"', '\'')
+                    val v = part.substring(eq + 1).trim().trim('"', '\'')
+                    if (k.isNotEmpty()) putTypedParam(obj, k, v, spec)
+                }
+            }
+            if (obj.length() > 0) return obj
+        }
+        // Handle plain scalar argument (e.g. "[[TOOL:open_app|chrome]]" or "[[TOOL:tap_screen|Submit]]")
+        val cleaned = rawArg.trim('"', '\'', ' ')
+        val primary = spec.params.firstOrNull { it.required } ?: spec.params.firstOrNull()
+        return JSONObject().apply {
+            if (primary != null && cleaned.isNotEmpty()) {
+                putTypedParam(this, primary.name, cleaned, spec)
+            }
+        }
+    }
+
+    private fun putTypedParam(
+        obj: JSONObject,
+        key: String,
+        rawValue: String,
+        spec: com.example.orbi.core.ToolSpec,
+    ) {
+        val paramType = spec.params.firstOrNull { it.name == key }?.type
+        when (paramType) {
+            "integer" -> obj.put(key, rawValue.toIntOrNull() ?: rawValue)
+            "boolean" -> obj.put(key, rawValue.equals("true", ignoreCase = true) || rawValue == "1")
+            "array" -> {
+                val arr = runCatching { org.json.JSONArray(rawValue) }.getOrNull()
+                if (arr != null) obj.put(key, arr) else obj.put(key, rawValue)
+            }
+            else -> obj.put(key, rawValue)
+        }
+    }
+
     private fun resolveDisplayName(uri: Uri): String? = runCatching {
         appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
             if (c.moveToFirst()) c.getString(0) else null
@@ -940,7 +1018,7 @@ class LocalLlmManager(private val appContext: Context) {
         private const val MAX_LOCAL_TOOL_ROUNDS = 3
         const val ESCALATE_MARKER = "[[ESCALATE_CLOUD]]"
         private val THINK_TAG_REGEX = Regex("<think>([\\s\\S]*?)</think>", RegexOption.IGNORE_CASE)
-        private val TOOL_MARKER_REGEX = Regex("\\[\\[TOOL:([a-z0-9_-]+)\\|(\\{[^\\n]*\\})\\]\\]", RegexOption.IGNORE_CASE)
+        private val TOOL_MARKER_REGEX = Regex("\\[\\[TOOL:\\s*([a-z0-9_-]+)(?:\\|([\\s\\S]*?))?\\]\\]", RegexOption.IGNORE_CASE)
         private val CLOUD_INTENT_REGEX = Regex(
             "(```|\\b(?:create|make|build|generate|write|draft|design|code|program|script|game|snake|app|website|webpage|html|css|javascript|typescript|python|kotlin|java|rust|sql|json|csv|file|document|pdf|story|essay|poem|email|letter|recipe|workout|plan|explain|describe|analyze|analyse|compare|summarize|summarise|translate|debug|fix|refactor|improve|optimize|review|solve|recommend|suggest|difference|weather|news|price|stock|score|why|how does|how do|what is|who is|where is|tee|luo|rakenna|kirjoita|koodaa|ohjelmoi|peli|sovellus|verkkosivu|tiedosto|tarina|essee|sähköposti|resepti|suunnittele|selitä|vertaile|tiivistä|käännä|korjaa|ratkaise|suosittele|sää|uutiset|hinta|miksi|miten|mikä on|kuka on|missä on)\\b)",
             RegexOption.IGNORE_CASE,

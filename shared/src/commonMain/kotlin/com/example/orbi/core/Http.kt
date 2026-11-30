@@ -1,11 +1,14 @@
 package com.example.orbi.core
 
+import kotlinx.coroutines.CancellationException
+import okhttp3.Call
 import okhttp3.Dns
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import org.json.JSONObject
+import java.io.IOException
 import java.net.Inet4Address
 import java.net.InetAddress
 import java.net.URLEncoder
@@ -176,6 +179,7 @@ fun interface HttpPost {
 
 object OkHttpPost : HttpPost {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+    private val activeCalls = ConcurrentHashMap.newKeySet<Call>()
     private val client: OkHttpClient = OkHttpClient.Builder()
         .dns(ResilientDns)
         .connectTimeout(20, TimeUnit.SECONDS)
@@ -183,14 +187,37 @@ object OkHttpPost : HttpPost {
         .writeTimeout(30, TimeUnit.SECONDS)
         .build()
 
+    /**
+     * Immediately aborts all in-flight HTTP requests and SSE streams (e.g. when the user taps Stop).
+     */
+    fun cancelAll() {
+        val snapshot = activeCalls.toList()
+        activeCalls.clear()
+        snapshot.forEach { call -> runCatching { call.cancel() } }
+    }
+
+    private inline fun <T> executeTracked(call: Call, block: (Call) -> T): T {
+        activeCalls.add(call)
+        try {
+            return block(call)
+        } catch (e: IOException) {
+            if (call.isCanceled()) throw CancellationException("HTTP request cancelled")
+            throw e
+        } finally {
+            activeCalls.remove(call)
+        }
+    }
+
     override fun post(url: String, headers: Map<String, String>, body: String): Pair<Int, String> {
         val builder = Request.Builder()
             .url(url)
             .post(body.toRequestBody(jsonMediaType))
         headers.forEach { (k, v) -> builder.header(k, v) }
-        client.newCall(builder.build()).execute().use { response ->
-            val responseText = response.body?.string().orEmpty()
-            return response.code to responseText
+        return executeTracked(client.newCall(builder.build())) { call ->
+            call.execute().use { response ->
+                val responseText = response.body?.string().orEmpty()
+                response.code to responseText
+            }
         }
     }
 
@@ -209,23 +236,25 @@ object OkHttpPost : HttpPost {
             .url(url)
             .post(body.toRequestBody(jsonMediaType))
         headers.forEach { (k, v) -> builder.header(k, v) }
-        val call = client.newCall(builder.build())
-        call.execute().use { response ->
-            val code = response.code
-            val respBody = response.body ?: return code to ""
-            if (code !in 200..299) {
-                return code to respBody.string()
-            }
-            val source = respBody.source()
-            while (true) {
-                if (Thread.currentThread().isInterrupted) {
-                    call.cancel()
-                    break
+        return executeTracked(client.newCall(builder.build())) { call ->
+            call.execute().use { response ->
+                val code = response.code
+                val respBody = response.body ?: return@executeTracked code to ""
+                if (code !in 200..299) {
+                    return@executeTracked code to respBody.string()
                 }
-                val line = source.readUtf8Line() ?: break
-                onLine(line)
+                val source = respBody.source()
+                while (true) {
+                    if (call.isCanceled() || Thread.currentThread().isInterrupted) {
+                        call.cancel()
+                        throw CancellationException("HTTP stream cancelled")
+                    }
+                    val line = source.readUtf8Line() ?: break
+                    if (call.isCanceled()) throw CancellationException("HTTP stream cancelled")
+                    onLine(line)
+                }
+                code to ""
             }
-            return code to ""
         }
     }
 
@@ -234,9 +263,11 @@ object OkHttpPost : HttpPost {
             .url(url)
             .get()
         headers.forEach { (k, v) -> builder.header(k, v) }
-        client.newCall(builder.build()).execute().use { response ->
-            val responseText = response.body?.string().orEmpty()
-            return response.code to responseText
+        return executeTracked(client.newCall(builder.build())) { call ->
+            call.execute().use { response ->
+                val responseText = response.body?.string().orEmpty()
+                response.code to responseText
+            }
         }
     }
 
@@ -247,9 +278,11 @@ object OkHttpPost : HttpPost {
             .url(url)
             .post(formBuilder.build())
             .build()
-        client.newCall(request).execute().use { response ->
-            val responseText = response.body?.string().orEmpty()
-            return response.code to responseText
+        return executeTracked(client.newCall(request)) { call ->
+            call.execute().use { response ->
+                val responseText = response.body?.string().orEmpty()
+                response.code to responseText
+            }
         }
     }
 }

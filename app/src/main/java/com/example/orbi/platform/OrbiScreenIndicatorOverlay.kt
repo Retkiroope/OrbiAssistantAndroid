@@ -76,6 +76,35 @@ object OrbiScreenIndicatorOverlay {
         }
     }
 
+    fun showDrag(
+        ctx: Context,
+        startBounds: Rect?,
+        endBounds: Rect?,
+        startX: Float,
+        startY: Float,
+        endX: Float,
+        endY: Float,
+        label: String? = null,
+        durationMs: Long = 900L,
+    ) {
+        val appCtx = ctx.applicationContext
+        val sCopy = startBounds?.takeIf { !it.isEmpty }?.let { Rect(it) }
+        val eCopy = endBounds?.takeIf { !it.isEmpty }?.let { Rect(it) }
+        onMain {
+            val view = ensureAttached(appCtx) ?: return@onMain
+            view.addDragEffect(
+                sCopy,
+                eCopy,
+                startX,
+                startY,
+                endX,
+                endY,
+                label?.trim()?.takeIf { it.isNotEmpty() },
+                durationMs.coerceIn(550L, 1800L),
+            )
+        }
+    }
+
     fun showScroll(ctx: Context, forward: Boolean) {
         val appCtx = ctx.applicationContext
         onMain {
@@ -190,6 +219,7 @@ object OrbiScreenIndicatorOverlay {
         private var pulsePhase = 0f
 
         private val tapEffects = mutableListOf<TapEffect>()
+        private val dragEffects = mutableListOf<DragEffect>()
         private val scrollEffects = mutableListOf<ScrollEffect>()
         private val scanEffects = mutableListOf<ScanEffect>()
         private var pulseBadge: PulseBadge? = null
@@ -244,6 +274,22 @@ object OrbiScreenIndicatorOverlay {
         fun addTapEffect(bounds: Rect?, x: Float, y: Float, label: String?) {
             val now = SystemClock.uptimeMillis()
             tapEffects.add(TapEffect(bounds, x, y, label, now, 950L))
+            lastFrameMs = now
+            postInvalidateOnAnimation()
+        }
+
+        fun addDragEffect(
+            startBounds: Rect?,
+            endBounds: Rect?,
+            startX: Float,
+            startY: Float,
+            endX: Float,
+            endY: Float,
+            label: String?,
+            durationMs: Long,
+        ) {
+            val now = SystemClock.uptimeMillis()
+            dragEffects.add(DragEffect(startBounds, endBounds, startX, startY, endX, endY, label, now, durationMs))
             lastFrameMs = now
             postInvalidateOnAnimation()
         }
@@ -341,6 +387,18 @@ object OrbiScreenIndicatorOverlay {
                 }
             }
 
+            // 3b. Drag source -> destination arc + touch head + pill label
+            val dragIt = dragEffects.iterator()
+            while (dragIt.hasNext()) {
+                val eff = dragIt.next()
+                val progress = (now - eff.startedMs).toFloat() / eff.durationMs
+                if (progress >= 1f) {
+                    dragIt.remove()
+                } else {
+                    drawDragEffect(canvas, w, h, eff, progress)
+                }
+            }
+
             // 4. Optional top pulse badge
             pulseBadge?.let { badge ->
                 val progress = (now - badge.startedMs).toFloat() / badge.durationMs
@@ -354,6 +412,7 @@ object OrbiScreenIndicatorOverlay {
             val hasWork = controlActive ||
                 controlAlpha > 0.01f ||
                 tapEffects.isNotEmpty() ||
+                dragEffects.isNotEmpty() ||
                 scrollEffects.isNotEmpty() ||
                 scanEffects.isNotEmpty() ||
                 pulseBadge != null
@@ -541,6 +600,73 @@ object OrbiScreenIndicatorOverlay {
             drawPill(canvas, w, eff.x, pillCenterY, pillLabel, fade)
         }
 
+        private fun drawDragEffect(canvas: Canvas, w: Int, h: Int, eff: DragEffect, progress: Float) {
+            val fade = when {
+                progress < 0.10f -> progress / 0.10f
+                progress > 0.76f -> (1f - progress) / 0.24f
+                else -> 1f
+            }.coerceIn(0f, 1f)
+            val travel = easeInOut(min(1f, progress / 0.78f))
+            val curX = eff.startX + (eff.endX - eff.startX) * travel
+            val curY = eff.startY + (eff.endY - eff.startY) * travel
+
+            fun drawBoundsBox(b: Rect?, strokeColor: Int) {
+                if (b == null) return
+                val pad = dp(4f)
+                tempRectF.set(
+                    (b.left - pad).coerceIn(dp(2f), w - dp(2f)),
+                    (b.top - pad).coerceIn(dp(2f), h - dp(2f)),
+                    (b.right + pad).coerceIn(dp(2f), w - dp(2f)),
+                    (b.bottom + pad).coerceIn(dp(2f), h - dp(2f)),
+                )
+                val corner = dp(11f)
+                rectPaint.color = strokeColor
+                rectPaint.strokeWidth = dp(2.2f)
+                rectPaint.alpha = (205 * fade).toInt().coerceIn(0, 255)
+                canvas.drawRoundRect(tempRectF, corner, corner, rectPaint)
+            }
+
+            drawBoundsBox(eff.startBounds, cyanColor)
+            drawBoundsBox(eff.endBounds, limeColor)
+
+            // Drag beam trail from start to current head
+            if (curX != eff.startX || curY != eff.startY) {
+                val beamGrad = LinearGradient(
+                    eff.startX, eff.startY, curX, curY,
+                    Color.argb((110 * fade).toInt(), 0, 229, 255),
+                    Color.argb((235 * fade).toInt(), 198, 255, 0),
+                    Shader.TileMode.CLAMP,
+                )
+                swipePaint.shader = beamGrad
+                swipePaint.strokeWidth = dp(5.5f)
+                canvas.drawLine(eff.startX, eff.startY, curX, curY, swipePaint)
+                swipePaint.shader = null
+            }
+
+            // Destination ring + moving touch orb
+            rectPaint.color = limeColor
+            rectPaint.strokeWidth = dp(2.2f)
+            rectPaint.alpha = (180 * fade).toInt().coerceIn(0, 255)
+            canvas.drawCircle(eff.endX, eff.endY, dp(14f), rectPaint)
+
+            fillPaint.color = limeColor
+            fillPaint.alpha = (235 * fade).toInt().coerceIn(0, 255)
+            canvas.drawCircle(curX, curY, dp(9.5f), fillPaint)
+
+            fillPaint.color = Color.WHITE
+            fillPaint.alpha = (245 * fade).toInt().coerceIn(0, 255)
+            canvas.drawCircle(curX, curY, dp(4f), fillPaint)
+
+            val pillText = if (!eff.label.isNullOrBlank()) {
+                val trimmed = if (eff.label.length > 30) eff.label.take(29) + "…" else eff.label
+                "Drag · $trimmed"
+            } else {
+                "Drag"
+            }
+            val pillY = (min(eff.startY, eff.endY) - dp(28f)).coerceAtLeast(dp(56f))
+            drawPill(canvas, w, (eff.startX + eff.endX) * 0.5f, pillY, pillText, fade)
+        }
+
         private fun drawTopPulseBadge(canvas: Canvas, w: Int, label: String, progress: Float) {
             val fade = when {
                 progress < 0.14f -> progress / 0.14f
@@ -603,6 +729,18 @@ object OrbiScreenIndicatorOverlay {
             val bounds: Rect?,
             val x: Float,
             val y: Float,
+            val label: String?,
+            val startedMs: Long,
+            val durationMs: Long,
+        )
+
+        private data class DragEffect(
+            val startBounds: Rect?,
+            val endBounds: Rect?,
+            val startX: Float,
+            val startY: Float,
+            val endX: Float,
+            val endY: Float,
             val label: String?,
             val startedMs: Long,
             val durationMs: Long,

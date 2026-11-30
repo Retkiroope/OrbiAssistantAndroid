@@ -149,6 +149,53 @@ actual fun rememberFileImportLauncher(
 }
 
 @Composable
+actual fun rememberTextFileImportLauncher(
+    onLoaded: (String) -> Unit,
+    onError: (String) -> Unit,
+): () -> Unit {
+    val scope = rememberCoroutineScope()
+    val currentOnLoaded by rememberUpdatedState(onLoaded)
+    val currentOnError by rememberUpdatedState(onError)
+    return remember(scope) {
+        {
+            scope.launch(Dispatchers.IO) {
+                val result = runCatching {
+                    val dialog = FileDialog(null as Frame?, "Import Instructions (.txt / .md)", FileDialog.LOAD).apply {
+                        isMultipleMode = false
+                        filenameFilter = FilenameFilter { _, name ->
+                            val ext = name.substringAfterLast('.', "").lowercase()
+                            ext in setOf("txt", "md", "prompt")
+                        }
+                        isVisible = true
+                    }
+                    val dir = dialog.directory
+                    val name = dialog.file
+                    if (dir != null && name != null) {
+                        val file = File(dir, name)
+                        val bytes = file.inputStream().use { s ->
+                            val buf = ByteArray(65536)
+                            val read = s.read(buf)
+                            if (read <= 0) ByteArray(0) else buf.copyOf(read)
+                        }
+                        String(bytes, Charsets.UTF_8)
+                    } else null
+                }
+                withContext(Dispatchers.Main) {
+                    result.onSuccess { text ->
+                        if (text != null) {
+                            if (text.isBlank()) currentOnError("File is empty.")
+                            else currentOnLoaded(text)
+                        }
+                    }.onFailure { err ->
+                        currentOnError(err.message ?: "Failed to read file.")
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
 actual fun rememberFolderPickerLauncher(
     onPicked: (String) -> Unit,
 ): () -> Unit {

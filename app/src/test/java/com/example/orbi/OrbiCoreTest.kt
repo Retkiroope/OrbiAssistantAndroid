@@ -444,4 +444,56 @@ class OrbiCoreTest {
         assertEquals("Done!", restReply.text)
         assertEquals("1. First detail\n2. Second detail", restReply.thinking)
     }
+
+    @Test
+    fun screenElementMatcherDisambiguatesBoardVsDrawerAndWholeWordsForInfiniteCraft() {
+        val m = com.example.orbi.core.ScreenElementMatcher
+        // Short words like "AI" and "Sun" must never false-match "Rain", "Mountain", or "Tsunami"
+        assertEquals(0, m.scoreMatch("AI", "🌧️ Rain"))
+        assertEquals(0, m.scoreMatch("AI", "🏔️ Mountain"))
+        assertEquals(100, m.scoreMatch("AI", "🤖 AI"))
+        assertTrue(m.scoreMatch("Sun", "☀️ Sun") > m.scoreMatch("Sun", "🌻 Sunflower"))
+        assertEquals(0, m.scoreMatch("Sun", "🌊 Tsunami"))
+
+        val nodes = listOf(
+            // Board element (upper workspace on 1080x2400 screen)
+            com.example.orbi.core.ScreenNodeCandidate(0, "💧 Water", centerX = 540f, centerY = 792f, width = 180, height = 76),
+            // Distractors
+            com.example.orbi.core.ScreenNodeCandidate(1, "🌧️ Rain", centerX = 760f, centerY = 1520f, width = 170, height = 76),
+            // Bottom drawer elements
+            com.example.orbi.core.ScreenNodeCandidate(2, "💧 Water", centerX = 220f, centerY = 1620f, width = 180, height = 76),
+            com.example.orbi.core.ScreenNodeCandidate(3, "🔥 Fire", centerX = 480f, centerY = 1620f, width = 170, height = 76),
+            com.example.orbi.core.ScreenNodeCandidate(4, "🤖 AI", centerX = 740f, centerY = 1740f, width = 150, height = 76),
+        )
+
+        val tapAi = m.pickBestTapCandidate("AI", nodes)
+        assertNotNull(tapAi)
+        assertEquals("🤖 AI", tapAi!!.label)
+
+        // 1. Drag from drawer onto open workspace
+        val toBoard = m.resolveDrag(nodes, 1080, 2400, from = "Fire", to = "workspace", fromX = null, fromY = null, toX = null, toY = null).getOrThrow()
+        assertEquals(480f, toBoard.startX, 0.5f)
+        assertEquals(1620f, toBoard.startY, 0.5f)
+        assertEquals(540f, toBoard.endX, 0.5f)
+        assertEquals(792f, toBoard.endY, 1.0f)
+
+        // 2. Drag Fire onto Water -> drops onto BOARD Water (y=792), not drawer Water (y=1620)
+        val mergeFireWater = m.resolveDrag(nodes, 1080, 2400, from = "Fire", to = "Water", fromX = null, fromY = null, toX = null, toY = null).getOrThrow()
+        assertEquals(480f, mergeFireWater.startX, 0.5f)
+        assertEquals(1620f, mergeFireWater.startY, 0.5f)
+        assertEquals(540f, mergeFireWater.endX, 0.5f)
+        assertEquals(792f, mergeFireWater.endY, 0.5f)
+
+        // 3. Self-merge Water + Water -> drags DRAWER Water (220, 1620) onto BOARD Water (540, 792)
+        val selfMerge = m.resolveDrag(nodes, 1080, 2400, from = "Water", to = "Water", fromX = null, fromY = null, toX = null, toY = null).getOrThrow()
+        assertEquals(220f, selfMerge.startX, 0.5f)
+        assertEquals(1620f, selfMerge.startY, 0.5f)
+        assertEquals(540f, selfMerge.endX, 0.5f)
+        assertEquals(792f, selfMerge.endY, 0.5f)
+
+        // 4. Verify tool definitions and 30-round budget
+        assertTrue(com.example.orbi.core.Brain.MAX_ROUNDS >= 30)
+        val toolNames = com.example.orbi.core.PhoneTools.ALL.map { it.name }.toSet()
+        assertTrue(toolNames.containsAll(listOf("drag_screen", "read_screen", "tap_screen", "wait")))
+    }
 }

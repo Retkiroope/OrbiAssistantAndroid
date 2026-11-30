@@ -173,17 +173,6 @@ internal fun LocalAiSettingsSection(
                 )
 
                 SettingsToggleRow(
-                    label = lang.t("Local-first smart router (save credits)", "Paikallinen reititin (säästä krediittejä)"),
-                    hint = lang.t(
-                        "Intercepts only clear phone commands in new chats. Coding, writing, files, and ongoing cloud conversations skip Local AI in 0 ms and stay on your cloud model.",
-                        "Sieppaa vain selkeät puhelinkomennot uusissa keskusteluissa. Koodaus, kirjoitus, tiedostot ja meneillään olevat pilvikeskustelut ohittavat paikallisen AI:n heti (0 ms).",
-                    ),
-                    checked = settings.localFirstRouter,
-                    testTag = "local_first_router_switch",
-                    onCheckedChange = { onUpdateSettings(settings.copy(localFirstRouter = it)) },
-                )
-
-                SettingsToggleRow(
                     label = lang.t("GPU Acceleration (auto CPU fallback)", "GPU-kiihdytys (automaattinen CPU-varatila)"),
                     hint = lang.t(
                         "Faster replies on supported GPUs. Automatically falls back to CPU if unsupported.",

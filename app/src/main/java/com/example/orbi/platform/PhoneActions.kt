@@ -29,6 +29,8 @@ import com.example.orbi.core.FastCommands
 import com.example.orbi.core.NoteStore
 import com.example.orbi.core.OfflineMath
 import com.example.orbi.core.ToolRunner
+import kotlinx.coroutines.CancellationException
+import org.json.JSONArray
 import org.json.JSONObject
 import java.net.URLEncoder
 import java.text.SimpleDateFormat
@@ -43,6 +45,8 @@ class PhoneActions(private val ctx: Context, private val notes: NoteStore) : Too
     private val audio = ctx.getSystemService(Context.AUDIO_SERVICE) as AudioManager
     private var torchEnabled = false
     var onScreenControlStarted: ((toolName: String, opensExternalApp: Boolean) -> Unit)? = null
+    var onStepProgress: ((label: String) -> Unit)? = null
+    var isCancelled: (() -> Boolean)? = null
     var onBeforeScreenshot: (() -> Unit)? = null
     var onTimerStarted: ((seconds: Int, label: String) -> Unit)? = null
     @Volatile var lastOpenedPackage: String? = null
@@ -90,8 +94,19 @@ class PhoneActions(private val ctx: Context, private val notes: NoteStore) : Too
             "recall" -> notes.all().let { list ->
                 if (list.isEmpty()) "No saved notes yet." else list.joinToString("\n") { "- $it" }
             }
-            "read_screen" -> readScreen()
-            "tap_screen" -> tapScreen(str("target"))
+            "read_screen" -> readScreen(bool("include_coordinates", false))
+            "tap_screen" -> tapScreen(str("target"), int("x"), int("y"))
+            "drag_screen" -> dragScreen(
+                from = str("from").ifEmpty { null },
+                to = str("to").ifEmpty { null },
+                fromX = int("from_x"),
+                fromY = int("from_y"),
+                toX = int("to_x"),
+                toY = int("to_y"),
+                durationMs = int("duration_ms") ?: 480,
+            )
+            "run_screen_steps" -> runScreenSteps(args)
+            "wait" -> waitSeconds(int("seconds") ?: 2)
             "long_press_screen" -> longPressScreen(str("target"))
             "type_text" -> typeText(
                 text = args.optString("text", ""),
@@ -212,19 +227,318 @@ class PhoneActions(private val ctx: Context, private val notes: NoteStore) : Too
         return start(Intent(action), "Opened ${page.ifEmpty { "device" }} settings.", toolName = "open_settings")
     }
 
-    private fun readScreen(): String {
+    private fun readScreen(includeCoordinates: Boolean = false): String {
         val service = OrbiAccessibilityService.instance
             ?: return "Accessibility Service is off. Enable Orbi in Settings > Accessibility to read the screen."
         onScreenControlStarted?.invoke("read_screen", false)
-        return service.readScreenText()
+        return service.readScreenText(includeCoordinates = includeCoordinates)
     }
 
-    private fun tapScreen(target: String): String {
-        if (target.isEmpty()) return "Missing target text to tap."
+    private fun tapScreen(target: String, x: Int? = null, y: Int? = null): String {
         val service = OrbiAccessibilityService.instance
             ?: return "Accessibility Service is off. Enable Orbi in Settings > Accessibility to tap items on screen."
         onScreenControlStarted?.invoke("tap_screen", false)
+        if (x != null && y != null) {
+            return if (service.tapPoint(x, y)) "Tapped ($x, $y)." else "Could not tap ($x, $y)."
+        }
+        if (target.isEmpty()) return "Missing target text or (x, y) coordinates to tap."
         return if (service.tapText(target)) "Tapped \"$target\"." else "Could not find \"$target\" on screen."
+    }
+
+    private fun dragScreen(
+        from: String?,
+        to: String?,
+        fromX: Int?,
+        fromY: Int?,
+        toX: Int?,
+        toY: Int?,
+        durationMs: Int,
+    ): String {
+        val service = OrbiAccessibilityService.instance
+            ?: return "Accessibility Service is off. Enable Orbi in Settings > Accessibility to drag items on screen."
+        onScreenControlStarted?.invoke("drag_screen", false)
+        return service.dragScreen(
+            from = from,
+            to = to,
+            fromX = fromX,
+            fromY = fromY,
+            toX = toX,
+            toY = toY,
+            durationMs = durationMs,
+        ).second
+    }
+
+    private fun sleepInterruptibly(totalMs: Long) {
+        if (totalMs <= 0L || Looper.myLooper() == Looper.getMainLooper()) return
+        var remaining = totalMs
+        while (remaining > 0L) {
+            if (isCancelled?.invoke() == true || Thread.currentThread().isInterrupted) {
+                throw CancellationException("Stopped by user")
+            }
+            val chunk = minOf(remaining, 50L)
+            try {
+                Thread.sleep(chunk)
+            } catch (_: InterruptedException) {
+                Thread.currentThread().interrupt()
+                throw CancellationException("Stopped by user")
+            }
+            remaining -= chunk
+        }
+    }
+
+    private fun runScreenSteps(args: JSONObject): String {
+        val service = OrbiAccessibilityService.instance
+            ?: return "Accessibility Service is off. Enable Orbi in Settings > Accessibility to run screen steps."
+        val rawSteps = mutableListOf<Any>()
+        val arr = args.optJSONArray("steps")
+        if (arr != null) {
+            for (i in 0 until arr.length()) {
+                val item = arr.opt(i) ?: continue
+                if (item is JSONObject || item is String) rawSteps.add(item)
+            }
+        } else {
+            val rawStr = args.optString("steps", "").trim()
+            if (rawStr.isNotEmpty()) {
+                rawStr.split('\n', ';')
+                    .map { it.trim() }
+                    .filter { it.isNotEmpty() }
+                    .forEach { rawSteps.add(it) }
+            }
+        }
+        if (rawSteps.isEmpty()) return "No steps provided for run_screen_steps."
+
+        val capped = rawSteps.take(60)
+        val total = capped.size
+        val delayMs = args.optInt("delay_ms", 350).coerceIn(50, 3000).toLong()
+        val continueOnError = args.optBoolean("continue_on_error", false)
+
+        onScreenControlStarted?.invoke("run_screen_steps", false)
+
+        var completed = 0
+        val failures = mutableListOf<String>()
+        for (idx in capped.indices) {
+            if (isCancelled?.invoke() == true || Thread.currentThread().isInterrupted) {
+                throw CancellationException("Stopped by user")
+            }
+            val item = capped[idx]
+            val stepNum = idx + 1
+            val label = when (item) {
+                is String -> item.trim()
+                is JSONObject -> formatStepObjectLabel(item)
+                else -> item.toString()
+            }
+            onStepProgress?.invoke("Step $stepNum/$total: $label")
+
+            val (ok, msg) = executeSingleBatchStep(service, item)
+            if (ok) {
+                completed++
+            } else {
+                val failLine = "step $stepNum ($label): $msg"
+                failures.add(failLine)
+                if (!continueOnError) {
+                    return "Completed $completed/$total steps. Stopped at $failLine"
+                }
+            }
+
+            if (idx < total - 1) {
+                sleepInterruptibly(delayMs)
+            }
+        }
+
+        return if (failures.isEmpty()) {
+            "Completed all $completed/$total screen steps."
+        } else {
+            "Completed $completed/$total screen steps with ${failures.size} failure(s): ${failures.take(3).joinToString("; ")}"
+        }
+    }
+
+    private fun formatStepObjectLabel(obj: JSONObject): String {
+        val action = obj.optString("action", "").trim().lowercase()
+            .ifEmpty { if (obj.has("from") || obj.has("from_x")) "drag" else "tap" }
+        return when (action) {
+            "drag", "drag_screen" -> {
+                val from = obj.optString("from", "").trim().ifEmpty { "(${obj.optInt("from_x")},${obj.optInt("from_y")})" }
+                val to = obj.optString("to", "").trim().ifEmpty { "(${obj.optInt("to_x")},${obj.optInt("to_y")})" }
+                "drag $from -> $to"
+            }
+            "tap", "tap_screen" -> "tap ${obj.optString("target", "").trim().ifEmpty { "(${obj.optInt("x")},${obj.optInt("y")})" }}"
+            "long_press", "long_press_screen" -> "long_press ${obj.optString("target", "").trim()}"
+            "type", "type_text" -> "type ${obj.optString("text", "").take(24)}"
+            "scroll", "scroll_screen" -> "scroll ${obj.optString("direction", "down")}"
+            "swipe", "swipe_screen" -> "swipe ${obj.optString("direction", "left")}"
+            "wait" -> "wait ${obj.optInt("ms", obj.optInt("seconds", 1) * 1000)}ms"
+            "back", "press_back" -> "back"
+            else -> action
+        }
+    }
+
+    private fun executeSingleBatchStep(
+        service: OrbiAccessibilityService,
+        item: Any,
+    ): Pair<Boolean, String> {
+        if (item is JSONObject) {
+            fun optIntOrNull(k: String): Int? =
+                if (!item.has(k) || item.isNull(k)) null else item.optString(k, "").trim().toIntOrNull()
+            val action = item.optString("action", "").trim().lowercase()
+                .ifEmpty { if (item.has("from") || item.has("from_x")) "drag" else "tap" }
+            return when (action) {
+                "drag", "drag_screen" -> service.dragScreen(
+                    from = item.optString("from", "").trim().ifEmpty { null },
+                    to = item.optString("to", "").trim().ifEmpty { null },
+                    fromX = optIntOrNull("from_x"),
+                    fromY = optIntOrNull("from_y"),
+                    toX = optIntOrNull("to_x"),
+                    toY = optIntOrNull("to_y"),
+                    durationMs = optIntOrNull("duration_ms") ?: 480,
+                )
+                "tap", "tap_screen" -> {
+                    val x = optIntOrNull("x")
+                    val y = optIntOrNull("y")
+                    val target = item.optString("target", "").trim()
+                    if (x != null && y != null) {
+                        val ok = service.tapPoint(x, y)
+                        ok to if (ok) "Tapped ($x, $y)." else "Could not tap ($x, $y)."
+                    } else if (target.isNotEmpty()) {
+                        val ok = service.tapText(target)
+                        ok to if (ok) "Tapped \"$target\"." else "Could not find \"$target\" on screen."
+                    } else {
+                        false to "Missing tap target."
+                    }
+                }
+                "long_press", "long_press_screen" -> {
+                    val target = item.optString("target", "").trim()
+                    if (target.isEmpty()) false to "Missing long_press target."
+                    else {
+                        val ok = service.longPressText(target)
+                        ok to if (ok) "Long-pressed \"$target\"." else "Could not find \"$target\" on screen."
+                    }
+                }
+                "type", "type_text" -> service.typeTextIntoField(
+                    text = item.optString("text", ""),
+                    fieldHint = item.optString("field", "").trim().ifEmpty { null },
+                    append = item.optBoolean("append", false),
+                    submit = item.optBoolean("submit", false),
+                )
+                "scroll", "scroll_screen" -> {
+                    val forward = item.optString("direction", "down").trim().lowercase() != "up"
+                    val ok = service.scroll(forward)
+                    ok to if (ok) "Scrolled." else "Could not scroll screen."
+                }
+                "swipe", "swipe_screen" -> {
+                    val dir = item.optString("direction", "left").trim().lowercase()
+                    val ok = service.swipeDirection(dir)
+                    ok to if (ok) "Swiped $dir." else "Could not swipe $dir."
+                }
+                "wait" -> {
+                    val ms = optIntOrNull("ms")?.toLong()
+                        ?: (optIntOrNull("seconds")?.toLong()?.times(1000L) ?: 500L)
+                    sleepInterruptibly(ms.coerceIn(50L, 10_000L))
+                    true to "Waited ${ms}ms."
+                }
+                "back", "press_back" -> {
+                    val ok = service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+                    ok to if (ok) "Pressed Back." else "Could not press Back."
+                }
+                else -> false to "Unknown step action '$action'."
+            }
+        }
+
+        val raw = (item as? String)?.trim().orEmpty()
+        if (raw.isEmpty()) return false to "Empty step."
+        val cleaned = raw.replace(Regex("""^\d+[.)]\s*"""), "").trim()
+        val lower = cleaned.lowercase()
+
+        // wait <ms> / wait <n>s
+        if (lower.startsWith("wait")) {
+            val arg = lower.removePrefix("wait").trim()
+            val ms = when {
+                arg.endsWith("ms") -> arg.removeSuffix("ms").trim().toLongOrNull() ?: 500L
+                arg.endsWith("s") -> ((arg.removeSuffix("s").trim().toDoubleOrNull() ?: 1.0) * 1000.0).toLong()
+                else -> {
+                    val n = arg.toLongOrNull() ?: 500L
+                    if (n in 1L..15L) n * 1000L else n
+                }
+            }
+            sleepInterruptibly(ms.coerceIn(50L, 10_000L))
+            return true to "Waited ${ms}ms."
+        }
+
+        if (lower == "back" || lower == "press_back" || lower == "press back") {
+            val ok = service.performGlobalAction(AccessibilityService.GLOBAL_ACTION_BACK)
+            return ok to if (ok) "Pressed Back." else "Could not press Back."
+        }
+
+        if (lower.startsWith("scroll")) {
+            val forward = !lower.contains("up")
+            val ok = service.scroll(forward)
+            return ok to if (ok) "Scrolled." else "Could not scroll screen."
+        }
+
+        if (lower.startsWith("swipe")) {
+            val dir = lower.removePrefix("swipe").trim().ifEmpty { "left" }
+            val ok = service.swipeDirection(dir)
+            return ok to if (ok) "Swiped $dir." else "Could not swipe $dir."
+        }
+
+        if (lower.startsWith("long_press ") || lower.startsWith("long press ")) {
+            val target = cleaned.substringAfter(' ').removePrefix("press ").trim().trim('"', '\'')
+            val ok = service.longPressText(target)
+            return ok to if (ok) "Long-pressed \"$target\"." else "Could not find \"$target\" on screen."
+        }
+
+        if (lower.startsWith("tap ")) {
+            val arg = cleaned.substringAfter(' ').trim()
+            val coord = Regex("""^(\d+)\s*,\s*(\d+)$""").matchEntire(arg)
+            return if (coord != null) {
+                val x = coord.groupValues[1].toInt()
+                val y = coord.groupValues[2].toInt()
+                val ok = service.tapPoint(x, y)
+                ok to if (ok) "Tapped ($x, $y)." else "Could not tap ($x, $y)."
+            } else {
+                val target = arg.trim('"', '\'')
+                val ok = service.tapText(target)
+                ok to if (ok) "Tapped \"$target\"." else "Could not find \"$target\" on screen."
+            }
+        }
+
+        if (lower.startsWith("type ")) {
+            val rest = cleaned.substringAfter(' ').trim()
+            val inIdx = rest.lastIndexOf(" in ", ignoreCase = true)
+            val text = (if (inIdx > 0) rest.substring(0, inIdx) else rest).trim().trim('"', '\'')
+            val field = if (inIdx > 0) rest.substring(inIdx + 4).trim().trim('"', '\'').ifEmpty { null } else null
+            return service.typeTextIntoField(text = text, fieldHint = field, append = false, submit = false)
+        }
+
+        // drag <from> -> <to> | drag <from> to <to> | <from> + <to> | <from> -> <to>
+        val dragBody = when {
+            lower.startsWith("drag ") -> cleaned.substring(5).trim()
+            else -> cleaned
+        }
+        val arrowMatch = Regex("""^(.+?)\s*(?:->|→|=>|\+|onto|\bto\b)\s*(.+)$""", RegexOption.IGNORE_CASE).matchEntire(dragBody)
+        if (arrowMatch != null) {
+            val from = arrowMatch.groupValues[1].trim().trim('"', '\'')
+            val to = arrowMatch.groupValues[2].trim().trim('"', '\'')
+                .substringBefore('=').trim()
+            if (from.isNotEmpty() && to.isNotEmpty()) {
+                return service.dragScreen(
+                    from = from,
+                    to = to,
+                    fromX = null,
+                    fromY = null,
+                    toX = null,
+                    toY = null,
+                    durationMs = 480,
+                )
+            }
+        }
+
+        return false to "Could not parse step '$cleaned'."
+    }
+
+    private fun waitSeconds(seconds: Int): String {
+        val clamped = seconds.coerceIn(1, 10)
+        sleepInterruptibly(clamped * 1000L)
+        return "Waited ${clamped}s."
     }
 
     private fun longPressScreen(target: String): String {
@@ -354,7 +668,12 @@ class PhoneActions(private val ctx: Context, private val notes: NoteStore) : Too
     private fun openUrl(raw: String): String {
         if (raw.isEmpty()) return "Missing URL."
         val url = if (raw.startsWith("http://") || raw.startsWith("https://")) raw else "https://$raw"
-        return start(Intent(Intent.ACTION_VIEW, Uri.parse(url)), "Opened $url", toolName = "open_website")
+        val res = start(Intent(Intent.ACTION_VIEW, Uri.parse(url)), "Opened $url", toolName = "open_website")
+        // Give the browser a moment to enter foreground and render initial DOM when Accessibility is active
+        if (OrbiAccessibilityService.isEnabled && Looper.myLooper() != Looper.getMainLooper()) {
+            runCatching { Thread.sleep(1500L) }
+        }
+        return res
     }
 
     private fun setVolume(percent: Int): String {

@@ -14,12 +14,16 @@ import android.os.Looper
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
+import com.example.orbi.core.ScreenElementMatcher
+import com.example.orbi.core.ScreenNodeCandidate
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import kotlin.math.hypot
+import kotlin.math.roundToInt
 
 class OrbiAccessibilityService : AccessibilityService() {
 
@@ -53,25 +57,170 @@ class OrbiAccessibilityService : AccessibilityService() {
 
     private fun getUnderlyingRoot(): AccessibilityNodeInfo? {
         val windowList = runCatching { windows }.getOrNull().orEmpty()
-        for (w in windowList) {
-            if (w.type == AccessibilityWindowInfo.TYPE_APPLICATION) {
-                val root = w.root
-                if (root != null && root.packageName != packageName) {
-                    return root
+        val fgPkg = _foregroundPackage.value
+        val candidates = windowList
+            .filter { it.type == AccessibilityWindowInfo.TYPE_APPLICATION }
+            .mapNotNull { w ->
+                val root = w.root ?: return@mapNotNull null
+                val pkg = root.packageName?.toString().orEmpty()
+                if (pkg.isEmpty() || pkg == packageName || pkg == "com.android.systemui") {
+                    return@mapNotNull null
                 }
+                Triple(w, root, pkg)
             }
-        }
-        return rootInActiveWindow
+            .sortedWith(
+                compareByDescending<Triple<AccessibilityWindowInfo, AccessibilityNodeInfo, String>> { it.first.isActive }
+                    .thenByDescending { !fgPkg.isNullOrBlank() && it.third == fgPkg }
+                    .thenByDescending { it.first.layer }
+            )
+
+        val picked = candidates.firstOrNull()?.second ?: rootInActiveWindow ?: return null
+        runCatching { picked.refresh() }
+        return picked
     }
 
-    fun readScreenText(): String {
+    fun readScreenText(includeCoordinates: Boolean = false): String {
         val root = getUnderlyingRoot() ?: return "Could not read screen content (no active window)."
         OrbiScreenIndicatorOverlay.showScan(this)
         val sb = StringBuilder()
-        var visited = 0
-        collectText(root, sb, depth = 0) { visited++ < MAX_NODES }
+        val dm = resources.displayMetrics
+        if (includeCoordinates) {
+            sb.append("[Screen: ").append(dm.widthPixels).append('x').append(dm.heightPixels).append("]\n")
+        }
+        val pkg = root.packageName?.toString().orEmpty()
+        if (pkg.isNotBlank() && pkg != packageName) {
+            val appLabel = runCatching {
+                val ai = packageManager.getApplicationInfo(pkg, 0)
+                packageManager.getApplicationLabel(ai).toString().trim()
+            }.getOrNull()?.takeIf { it.isNotBlank() }
+            if (appLabel != null) {
+                sb.append("[Active app: ").append(appLabel).append("]\n")
+            }
+        }
+        if (includeCoordinates) {
+            val entries = collectVisibleEntries(root, dm.widthPixels, dm.heightPixels)
+            for (entry in entries) {
+                sb.append(entry.displayText)
+                    .append(" @(")
+                    .append(entry.bounds.centerX())
+                    .append(", ")
+                    .append(entry.bounds.centerY())
+                    .append(")\n")
+            }
+        } else {
+            var visited = 0
+            collectText(root, sb, depth = 0) { visited++ < MAX_NODES }
+        }
         val result = sb.toString().trim()
         return if (result.isEmpty()) "Screen is empty or text could not be read." else result.take(MAX_SCREEN_CHARS)
+    }
+
+    private data class VisibleNodeEntry(
+        val node: AccessibilityNodeInfo,
+        val rawLabel: String,
+        val displayText: String,
+        val coreKey: String,
+        val bounds: Rect,
+    )
+
+    private fun collectVisibleEntries(
+        root: AccessibilityNodeInfo,
+        screenW: Int,
+        screenH: Int,
+    ): List<VisibleNodeEntry> {
+        val rawList = mutableListOf<VisibleNodeEntry>()
+        var visited = 0
+
+        fun walk(node: AccessibilityNodeInfo, depth: Int) {
+            if (depth > MAX_DEPTH || visited++ > MAX_NODES) return
+            if (node.isVisibleToUser) {
+                val text = node.text?.toString()?.trim()
+                val desc = node.contentDescription?.toString()?.trim()
+                val hint = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O) {
+                    node.hintText?.toString()?.trim()
+                } else null
+                val editable = isEditableNode(node)
+                val rect = Rect()
+                node.getBoundsInScreen(rect)
+                val onScreen = !rect.isEmpty &&
+                    rect.width() > 2 &&
+                    rect.height() > 2 &&
+                    rect.right > 0 &&
+                    rect.bottom > 0 &&
+                    rect.left < screenW &&
+                    rect.top < screenH
+
+                if (onScreen) {
+                    if (editable) {
+                        val label = hint?.takeIf { it.isNotEmpty() }
+                            ?: desc?.takeIf { it.isNotEmpty() }
+                            ?: text?.takeIf { it.isNotEmpty() }
+                            ?: "input"
+                        val valuePart = if (!text.isNullOrEmpty() && text != hint) " = \"$text\"" else ""
+                        val disp = "[TextBox: $label$valuePart]"
+                        rawList.add(
+                            VisibleNodeEntry(
+                                node = node,
+                                rawLabel = label,
+                                displayText = disp,
+                                coreKey = "textbox:${ScreenElementMatcher.cleanCoreText(label)}",
+                                bounds = rect,
+                            )
+                        )
+                    } else {
+                        val chosen = text?.takeIf { it.isNotEmpty() } ?: desc?.takeIf { it.isNotEmpty() }
+                        if (chosen != null) {
+                            val core = ScreenElementMatcher.cleanCoreText(chosen).ifEmpty { chosen.lowercase() }
+                            rawList.add(
+                                VisibleNodeEntry(
+                                    node = node,
+                                    rawLabel = chosen,
+                                    displayText = chosen.replace('\n', ' '),
+                                    coreKey = core,
+                                    bounds = rect,
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+            for (i in 0 until node.childCount) {
+                val child = node.getChild(i) ?: continue
+                walk(child, depth + 1)
+            }
+        }
+
+        walk(root, 0)
+
+        // Deduplicate wrapper + child pairs sharing the same core text & overlapping bounds
+        val deduped = mutableListOf<VisibleNodeEntry>()
+        val minDupDistPx = 38f * resources.displayMetrics.density
+        for (item in rawList) {
+            val dupIdx = deduped.indexOfFirst { prev ->
+                prev.coreKey == item.coreKey && (
+                    prev.bounds.contains(item.bounds) ||
+                        item.bounds.contains(prev.bounds) ||
+                        hypot(
+                            (prev.bounds.centerX() - item.bounds.centerX()).toFloat(),
+                            (prev.bounds.centerY() - item.bounds.centerY()).toFloat(),
+                        ) < minDupDistPx
+                    )
+            }
+            if (dupIdx < 0) {
+                deduped.add(item)
+            } else {
+                val prev = deduped[dupIdx]
+                // Prefer richer label (e.g. "💧 Water" over "Water") while keeping tighter clickable bounds
+                if (item.rawLabel.length > prev.rawLabel.length && item.rawLabel.length <= prev.rawLabel.length + 6) {
+                    deduped[dupIdx] = item
+                }
+            }
+        }
+
+        return deduped.sortedWith(
+            compareBy<VisibleNodeEntry> { it.bounds.centerY() / 18 }
+                .thenBy { it.bounds.centerX() }
+        )
     }
 
     private fun collectText(
@@ -334,8 +483,76 @@ class OrbiAccessibilityService : AccessibilityService() {
         }
     }
 
+    private fun dispatchGestureSync(
+        gesture: GestureDescription,
+        timeoutMs: Long = 1600L,
+        settleMs: Long = 120L,
+    ): Boolean {
+        val onMainLooper = Looper.myLooper() == Looper.getMainLooper()
+        if (onMainLooper) {
+            return dispatchGesture(gesture, null, null)
+        }
+        OrbiFloatingOverlay.setTouchPassThroughSync(this, true)
+        return try {
+            val latch = CountDownLatch(1)
+            var completed = false
+            val callback = object : GestureResultCallback() {
+                override fun onCompleted(gestureDescription: GestureDescription?) {
+                    completed = true
+                    latch.countDown()
+                }
+
+                override fun onCancelled(gestureDescription: GestureDescription?) {
+                    completed = false
+                    latch.countDown()
+                }
+            }
+            val accepted = dispatchGesture(gesture, callback, Handler(Looper.getMainLooper()))
+            if (!accepted) return false
+            val finishedInTime = runCatching { latch.await(timeoutMs, TimeUnit.MILLISECONDS) }.getOrDefault(false)
+            if (settleMs > 0L) {
+                runCatching { Thread.sleep(settleMs) }
+            }
+            if (finishedInTime) completed else true
+        } finally {
+            OrbiFloatingOverlay.setTouchPassThroughSync(this, false)
+        }
+    }
+
     fun longPressText(target: String): Boolean {
         val root = getUnderlyingRoot() ?: return false
+        val dm = resources.displayMetrics
+        val entries = collectVisibleEntries(root, dm.widthPixels, dm.heightPixels)
+        val candidates = entries.mapIndexed { idx, e ->
+            ScreenNodeCandidate(
+                index = idx,
+                label = e.rawLabel,
+                centerX = e.bounds.centerX().toFloat(),
+                centerY = e.bounds.centerY().toFloat(),
+                width = e.bounds.width(),
+                height = e.bounds.height(),
+            )
+        }
+        val best = ScreenElementMatcher.pickBestTapCandidate(target, candidates)
+        if (best != null) {
+            val picked = entries[best.index]
+            var current: AccessibilityNodeInfo? = picked.node
+            var hops = 0
+            while (current != null && hops++ < 10) {
+                if (current.isLongClickable) {
+                    showBoundsIndicator(picked.node, "Hold ${picked.rawLabel}")
+                    if (current.performAction(AccessibilityNodeInfo.ACTION_LONG_CLICK)) return true
+                }
+                current = current.parent
+            }
+            val cx = picked.bounds.centerX().toFloat()
+            val cy = picked.bounds.centerY().toFloat()
+            OrbiFloatingOverlay.avoidPointIfCovering(this, cx, cy)
+            OrbiScreenIndicatorOverlay.showTap(this, picked.bounds, cx, cy, "Hold ${picked.rawLabel}")
+            val path = Path().apply { moveTo(cx, cy) }
+            val stroke = GestureDescription.StrokeDescription(path, 0, 650)
+            return dispatchGestureSync(GestureDescription.Builder().addStroke(stroke).build(), timeoutMs = 1200L)
+        }
         return findAndLongClickNode(root, target.lowercase(), target, depth = 0)
     }
 
@@ -370,8 +587,7 @@ class OrbiAccessibilityService : AccessibilityService() {
                 OrbiScreenIndicatorOverlay.showTap(this, rect, cx, cy, "Hold $label")
                 val path = Path().apply { moveTo(cx, cy) }
                 val stroke = GestureDescription.StrokeDescription(path, 0, 650)
-                dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
-                return true
+                return dispatchGestureSync(GestureDescription.Builder().addStroke(stroke).build(), timeoutMs = 1200L)
             }
         }
         for (i in 0 until node.childCount) {
@@ -397,12 +613,151 @@ class OrbiAccessibilityService : AccessibilityService() {
             lineTo(ex as Float, ey as Float)
         }
         val stroke = GestureDescription.StrokeDescription(path, 0, 260)
-        return dispatchGesture(GestureDescription.Builder().addStroke(stroke).build(), null, null)
+        return dispatchGestureSync(GestureDescription.Builder().addStroke(stroke).build(), timeoutMs = 900L, settleMs = 180L)
     }
 
     fun tapText(target: String): Boolean {
         val root = getUnderlyingRoot() ?: return false
+        val dm = resources.displayMetrics
+        val entries = collectVisibleEntries(root, dm.widthPixels, dm.heightPixels)
+        val candidates = entries.mapIndexed { idx, e ->
+            ScreenNodeCandidate(
+                index = idx,
+                label = e.rawLabel,
+                centerX = e.bounds.centerX().toFloat(),
+                centerY = e.bounds.centerY().toFloat(),
+                width = e.bounds.width(),
+                height = e.bounds.height(),
+            )
+        }
+        val best = ScreenElementMatcher.pickBestTapCandidate(target, candidates)
+        if (best != null) {
+            val picked = entries[best.index]
+            if (performClickOnNode(picked.node, picked.rawLabel)) return true
+        }
         return findAndClickNode(root, target.lowercase(), target, depth = 0)
+    }
+
+    fun tapPoint(x: Int, y: Int): Boolean {
+        val dm = resources.displayMetrics
+        val cx = x.toFloat().coerceIn(2f, (dm.widthPixels - 2).coerceAtLeast(2).toFloat())
+        val cy = y.toFloat().coerceIn(2f, (dm.heightPixels - 2).coerceAtLeast(2).toFloat())
+        return tapCoordinates(cx, cy, showIndicator = true)
+    }
+
+    fun dragScreen(
+        from: String?,
+        to: String?,
+        fromX: Int?,
+        fromY: Int?,
+        toX: Int?,
+        toY: Int?,
+        durationMs: Int = 480,
+    ): Pair<Boolean, String> {
+        val dm = resources.displayMetrics
+        val screenW = dm.widthPixels.coerceAtLeast(320)
+        val screenH = dm.heightPixels.coerceAtLeast(480)
+
+        val needNodes = (fromX == null || fromY == null) ||
+            ((toX == null || toY == null) && !ScreenElementMatcher.isWorkspaceAlias(to) && !to.isNullOrBlank())
+        val entries = if (needNodes) {
+            val root = getUnderlyingRoot()
+                ?: return false to "Could not read active window on screen to locate drag elements."
+            collectVisibleEntries(root, screenW, screenH)
+        } else {
+            emptyList()
+        }
+
+        val candidates = entries.mapIndexed { idx, e ->
+            ScreenNodeCandidate(
+                index = idx,
+                label = e.rawLabel,
+                centerX = e.bounds.centerX().toFloat(),
+                centerY = e.bounds.centerY().toFloat(),
+                width = e.bounds.width(),
+                height = e.bounds.height(),
+            )
+        }
+
+        val resolved = ScreenElementMatcher.resolveDrag(
+            candidates = candidates,
+            screenW = screenW,
+            screenH = screenH,
+            from = from,
+            to = to,
+            fromX = fromX,
+            fromY = fromY,
+            toX = toX,
+            toY = toY,
+        ).getOrElse { err ->
+            return false to (err.message ?: "Could not resolve drag coordinates.")
+        }
+
+        val startBounds = resolved.sourceNodeIndex?.let { entries.getOrNull(it)?.bounds }
+        val endBounds = resolved.targetNodeIndex?.let { entries.getOrNull(it)?.bounds }
+        val clampedDur = durationMs.coerceIn(240, 1500).toLong()
+        val indicatorLabel = "${resolved.fromLabel} → ${resolved.toLabel}"
+
+        OrbiFloatingOverlay.avoidPointsIfCovering(
+            this,
+            resolved.startX,
+            resolved.startY,
+            resolved.endX,
+            resolved.endY,
+        )
+
+        OrbiScreenIndicatorOverlay.showDrag(
+            ctx = this,
+            startBounds = startBounds,
+            endBounds = endBounds,
+            startX = resolved.startX,
+            startY = resolved.startY,
+            endX = resolved.endX,
+            endY = resolved.endY,
+            label = indicatorLabel,
+            durationMs = clampedDur + 420L,
+        )
+
+        val gesture = buildDragGesture(
+            startX = resolved.startX,
+            startY = resolved.startY,
+            endX = resolved.endX,
+            endY = resolved.endY,
+            glideDurationMs = clampedDur,
+        )
+        // Wait for stroke completion + 420ms settle so web drag-and-drop / pair APIs update the DOM
+        val ok = dispatchGestureSync(
+            gesture = gesture,
+            timeoutMs = clampedDur + 1200L,
+            settleMs = 420L,
+        )
+        val sx = resolved.startX.roundToInt()
+        val sy = resolved.startY.roundToInt()
+        val ex = resolved.endX.roundToInt()
+        val ey = resolved.endY.roundToInt()
+        return if (ok) {
+            true to "Dragged \"${resolved.fromLabel}\" ($sx, $sy) onto \"${resolved.toLabel}\" ($ex, $ey)."
+        } else {
+            false to "Android rejected the drag gesture from ($sx, $sy) to ($ex, $ey)."
+        }
+    }
+
+    private fun buildDragGesture(
+        startX: Float,
+        startY: Float,
+        endX: Float,
+        endY: Float,
+        glideDurationMs: Long,
+    ): GestureDescription {
+        // Single continuous stroke starting immediately at (startX, startY) and gliding smoothly
+        // to (endX, endY). Using continueStroke() in one Builder drops prior strokes and turns
+        // into a stationary tap at the end point; a single Path dispatches real DOWN -> MOVE -> UP.
+        val singlePath = Path().apply {
+            moveTo(startX, startY)
+            lineTo(endX, endY)
+        }
+        val stroke = GestureDescription.StrokeDescription(singlePath, 0L, glideDurationMs.coerceAtLeast(280L))
+        return GestureDescription.Builder().addStroke(stroke).build()
     }
 
     private fun findAndClickNode(
@@ -462,7 +817,7 @@ class OrbiAccessibilityService : AccessibilityService() {
         return false
     }
 
-    fun tapCoordinates(x: Float, y: Float, showIndicator: Boolean = true) {
+    fun tapCoordinates(x: Float, y: Float, showIndicator: Boolean = true): Boolean {
         if (showIndicator) {
             OrbiFloatingOverlay.avoidPointIfCovering(this, x, y)
             OrbiScreenIndicatorOverlay.showTap(this, null, x, y, null)
@@ -470,19 +825,10 @@ class OrbiAccessibilityService : AccessibilityService() {
         val path = Path().apply { moveTo(x, y) }
         val stroke = GestureDescription.StrokeDescription(path, 0, 90)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        dispatchGesture(gesture, null, null)
+        return dispatchGestureSync(gesture, timeoutMs = 750L, settleMs = 140L)
     }
 
-    fun scroll(forward: Boolean): Boolean {
-        OrbiScreenIndicatorOverlay.showScroll(this, forward)
-        val root = getUnderlyingRoot()
-        val nodeScrolled = if (root != null) performScroll(root, forward, depth = 0) else false
-        if (nodeScrolled) return true
-        swipeScroll(forward)
-        return true
-    }
-
-    private fun swipeScroll(down: Boolean) {
+    private fun swipeScroll(down: Boolean): Boolean {
         val dm = resources.displayMetrics
         val startX = dm.widthPixels / 2f
         val startY = if (down) dm.heightPixels * 0.75f else dm.heightPixels * 0.25f
@@ -493,7 +839,15 @@ class OrbiAccessibilityService : AccessibilityService() {
         }
         val stroke = GestureDescription.StrokeDescription(path, 0, 280)
         val gesture = GestureDescription.Builder().addStroke(stroke).build()
-        dispatchGesture(gesture, null, null)
+        return dispatchGestureSync(gesture, timeoutMs = 950L, settleMs = 180L)
+    }
+
+    fun scroll(forward: Boolean): Boolean {
+        OrbiScreenIndicatorOverlay.showScroll(this, forward)
+        val root = getUnderlyingRoot()
+        val nodeScrolled = if (root != null) performScroll(root, forward, depth = 0) else false
+        if (nodeScrolled) return true
+        return swipeScroll(forward)
     }
 
     private fun performScroll(node: AccessibilityNodeInfo, forward: Boolean, depth: Int): Boolean {

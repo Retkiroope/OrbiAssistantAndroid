@@ -1,5 +1,6 @@
 package com.example.orbi.core
 
+import kotlinx.coroutines.CancellationException
 import org.json.JSONArray
 import org.json.JSONObject
 
@@ -41,6 +42,7 @@ class GeminiBrain(
             notes = ask.notes,
             accessibilityEnabled = ask.accessibilityEnabled,
             summaryVoice = ask.summaryVoice,
+            customTemplate = ask.customCloudPrompt,
         )
 
         val isGemma = model.lowercase().startsWith("gemma-")
@@ -121,6 +123,9 @@ class GeminiBrain(
         val activeStreamFn = streamHttp ?: if (http === OkHttpPost) OkHttpPost::postStream else null
 
         repeat(Brain.MAX_ROUNDS) { round ->
+            if (ask.isCancelled() || Thread.currentThread().isInterrupted) {
+                throw CancellationException("Stopped by user")
+            }
             ask.onStep(
                 if (round == 0) {
                     ask.lang.t("Connecting to $connectTarget…", "Yhdistetään: $connectTarget…")
@@ -216,10 +221,22 @@ class GeminiBrain(
 
             val resultParts = JSONArray()
             for (call in functionCalls) {
+                if (ask.isCancelled() || Thread.currentThread().isInterrupted) {
+                    throw CancellationException("Stopped by user")
+                }
                 val name = call.optString("name")
                 val args = call.optJSONObject("args") ?: JSONObject()
                 ask.onStep(PhoneTools.step(name, ask.lang))
-                val result = runCatching { tools.run(name, args) }.getOrElse { "Error: ${it.message}" }
+                val result = try {
+                    tools.run(name, args)
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (e: Throwable) {
+                    "Error: ${e.message}"
+                }
+                if (ask.isCancelled() || Thread.currentThread().isInterrupted) {
+                    throw CancellationException("Stopped by user")
+                }
                 resultParts.put(
                     JSONObject().apply {
                         put(
@@ -239,7 +256,10 @@ class GeminiBrain(
         }
 
         throw BrainError(
-            ask.lang.t("Stopped after too many tool steps.", "Pysähtyi: liian monta työvaihetta.")
+            ask.lang.t(
+                "Paused after ${Brain.MAX_ROUNDS} tool steps — say \"continue\" to keep going.",
+                "Keskeytettiin ${Brain.MAX_ROUNDS} työvaiheen jälkeen — sano \"jatka\" jatkaaksesi.",
+            )
         )
     }
 
@@ -419,13 +439,17 @@ class GeminiBrain(
                             "Striimi ruuhkainen ($code) — kokeillaan suoraa pyyntöä ($targetModel)…",
                         )
                     )
-                    val fallbackResp = runCatching {
+                    val fallbackResp = try {
                         http.post(
                             API.format(targetModel),
                             mapOf("Content-Type" to "application/json", "x-goog-api-key" to k),
                             body,
                         )
-                    }.getOrNull()
+                    } catch (e: CancellationException) {
+                        throw e
+                    } catch (_: Throwable) {
+                        null
+                    }
 
                     if (fallbackResp != null) {
                         val (fbCode, fbText) = fallbackResp

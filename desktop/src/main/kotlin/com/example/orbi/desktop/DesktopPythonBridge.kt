@@ -109,6 +109,14 @@ class DesktopPythonBridge(
      */
     fun startHost(timeoutSeconds: Long = 20L): DesktopBridgeHandshake? {
         shuttingDown.set(false)
+        if (process != null) {
+            runCatching { activeSseCall.getAndSet(null)?.cancel() }
+            runCatching { stdinKeepAlive?.close() }
+            stdinKeepAlive = null
+            runCatching { if (process?.isAlive == true) process?.destroy() }
+            process = null
+            handshake = null
+        }
         val orbiDir = locateOrbiDir() ?: return null
         val hostScript = File(orbiDir, "engine/desktop_host.py")
         if (!hostScript.isFile) return null
@@ -388,9 +396,14 @@ class DesktopPythonBridge(
             .header("Accept", "application/json")
             .get()
             .build()
-        httpClient.newCall(req).execute().use { resp ->
-            val raw = resp.body?.string().orEmpty()
-            return runCatching { if (raw.isBlank()) JSONObject() else JSONObject(raw) }.getOrDefault(JSONObject())
+        return try {
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                runCatching { if (raw.isBlank()) JSONObject() else JSONObject(raw) }.getOrDefault(JSONObject())
+            }
+        } catch (e: IOException) {
+            if (process?.isAlive != true) handshake = null
+            throw e
         }
     }
 
@@ -402,9 +415,14 @@ class DesktopPythonBridge(
             .header("Accept", "application/json")
             .post(body.toString().toRequestBody(jsonMediaType))
             .build()
-        httpClient.newCall(req).execute().use { resp ->
-            val raw = resp.body?.string().orEmpty()
-            return runCatching { if (raw.isBlank()) JSONObject() else JSONObject(raw) }.getOrDefault(JSONObject())
+        return try {
+            httpClient.newCall(req).execute().use { resp ->
+                val raw = resp.body?.string().orEmpty()
+                runCatching { if (raw.isBlank()) JSONObject() else JSONObject(raw) }.getOrDefault(JSONObject())
+            }
+        } catch (e: IOException) {
+            if (process?.isAlive != true) handshake = null
+            throw e
         }
     }
 }

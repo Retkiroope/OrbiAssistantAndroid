@@ -122,6 +122,14 @@ internal fun DesktopHostControlCards(
                     )
                 }
             }
+            if (!d.bridgeConnected) {
+                DesktopPillActionButton(
+                    label = lang.t("Reconnect", "Yhdistä"),
+                    onClick = controller::desktopReconnectBridge,
+                    emphasized = true,
+                    modifier = Modifier.testTag("desktop_reconnect_bridge_button"),
+                )
+            }
         }
 
         SettingsRowDivider()

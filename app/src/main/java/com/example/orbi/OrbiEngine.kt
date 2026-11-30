@@ -22,6 +22,7 @@ import com.example.orbi.core.Lang
 import com.example.orbi.core.Models
 import com.example.orbi.core.MonthlyCreditSnapshot
 import com.example.orbi.core.NoteStore
+import com.example.orbi.core.OkHttpPost
 import com.example.orbi.core.OpenAiCompatBrain
 import com.example.orbi.core.PhoneTools
 import com.example.orbi.core.PromptAttachment
@@ -48,6 +49,7 @@ import com.example.orbi.platform.VoiceListener
 import com.example.orbi.platform.VoiceSpeaker
 import com.example.orbi.remote.PcRemoteManager
 import kotlinx.coroutines.CancellationException
+import java.util.concurrent.atomic.AtomicLong
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
@@ -84,6 +86,7 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
     private val actions = PhoneActions(app, noteStore).apply {
         onScreenControlStarted = { toolName, opensExternalApp ->
             scope.launch {
+                if (stoppedManually) return@launch
                 val stepText = PhoneTools.step(toolName, _uiState.value.lang)
                 _uiState.update {
                     it.copy(
@@ -103,6 +106,19 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
             OrbiFloatingOverlay.dismiss(app)
             autoOpenedOverlay = false
         }
+        onStepProgress = { label ->
+            scope.launch {
+                if (!stoppedManually) {
+                    _uiState.update { st ->
+                        st.copy(
+                            status = label,
+                            screenControlAction = label,
+                        )
+                    }
+                }
+            }
+        }
+        isCancelled = { stoppedManually }
         onTimerStarted = { seconds, label ->
             scope.launch {
                 startFloatingTimer(
@@ -157,7 +173,9 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
     private var activeJob: Job? = null
     private var confirmJob: Job? = null
     private var isConfirmMode: Boolean = false
+    @Volatile
     private var stoppedManually: Boolean = false
+    private val activeRunGeneration = AtomicLong(0L)
     private var isAppInForeground: Boolean = false
     private var autoOpenedOverlay: Boolean = false
     private val timerJobs = mutableMapOf<String, Job>()
@@ -203,9 +221,15 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
             }
         } else {
             val snap = _uiState.value
-            if ((snap.isBusy || snap.isScreenControlling) && !OrbiFloatingOverlay.isShowing) {
+            val autoMini = snap.settings.autoMinimizePopupOnBackground
+            if ((snap.isBusy || snap.isScreenControlling || autoMini) && !OrbiFloatingOverlay.isShowing) {
                 autoOpenedOverlay = true
-                OrbiFloatingOverlay.show(app, this, silentIfNoPermission = true)
+                OrbiFloatingOverlay.show(
+                    ctx = app,
+                    engine = this,
+                    silentIfNoPermission = true,
+                    startMinimized = autoMini,
+                )
             }
         }
     }
@@ -882,8 +906,12 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
 
     fun newChat() {
         stoppedManually = true
+        activeRunGeneration.incrementAndGet()
         stopConfirmListening()
+        OkHttpPost.cancelAll()
+        localLlm.cancelActiveGeneration()
         activeJob?.cancel()
+        activeJob = null
         speaker.stop()
         chatId = UUID.randomUUID().toString()
         chatUpdated = System.currentTimeMillis()
@@ -915,8 +943,12 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
 
     fun openChat(chat: Chat) {
         stoppedManually = true
+        activeRunGeneration.incrementAndGet()
         stopConfirmListening()
+        OkHttpPost.cancelAll()
+        localLlm.cancelActiveGeneration()
         activeJob?.cancel()
+        activeJob = null
         speaker.stop()
         chatId = chat.id
         chatUpdated = chat.updated
@@ -1145,7 +1177,9 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
         }
         updateOrb(OrbState.THINKING)
 
+        val runId = activeRunGeneration.incrementAndGet()
         activeJob = scope.launch {
+            fun isRunCancelled(): Boolean = stoppedManually || activeRunGeneration.get() != runId
             val recordedSteps = mutableListOf<String>()
             fun shouldReplaceLastStep(prev: String, next: String): Boolean {
                 if (prev == next) return true
@@ -1170,6 +1204,7 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
             }
 
             fun pushStep(label: String) {
+                if (isRunCancelled()) return
                 val trimmed = label.trim()
                 if (trimmed.isEmpty()) return
                 val lastRecorded = recordedSteps.lastOrNull()
@@ -1258,7 +1293,7 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                             // (fast ~400ms if warm, up to 8.5s if cold-starting), with fallback if Accessibility is off.
                             if (pendingAppReady && lastStepName != "wait" &&
                                 stepTool.name in setOf(
-                                    "media_control", "tap_screen", "long_press_screen",
+                                    "media_control", "tap_screen", "drag_screen", "long_press_screen",
                                     "type_text", "paste_text", "clear_text_field",
                                     "scroll_screen", "swipe_screen", "read_screen",
                                 )
@@ -1298,6 +1333,17 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                     }
 
                     is Fast.Tool -> {
+                        val sNow = _uiState.value.settings
+                        val smartEnabled = sNow.localAiEnabled &&
+                            sNow.orbiToolsModel == Models.ORBI_TOOLS_SMART_ID
+                        val prewarmLocalId = if (fast.name == "read_screen" && smartEnabled) {
+                            if (localLlm.hasModelFile(sNow.localModel)) sNow.localModel else localLlm.firstAvailableModelId()
+                        } else null
+                        if (prewarmLocalId != null) {
+                            // Start loading Local AI into RAM in parallel while Accessibility reads the screen
+                            localLlm.prewarm(prewarmLocalId, sNow.localUseGpu, sNow.localAutoUnloadMinutes, lang)
+                        }
+
                         val stepLabel = PhoneTools.step(fast.name, lang)
                         pushStep(stepLabel)
                         val argsJson = JSONObject().apply {
@@ -1311,18 +1357,12 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                             _uiState.update { it.copy(isScreenControlling = false, screenControlAction = null) }
                         }
 
-                        val sNow = _uiState.value.settings
-                        val smartEnabled = sNow.localAiEnabled &&
-                            sNow.orbiToolsModel == Models.ORBI_TOOLS_SMART_ID &&
-                            (sNow.provider == Provider.ORBI_TOOLS || sNow.provider == Provider.LOCAL || sNow.localFirstRouter)
                         val shouldSummarizeScreen = fast.name == "read_screen" &&
                             smartEnabled &&
                             result.length > 40 &&
                             !result.startsWith("Accessibility Service is off", ignoreCase = true) &&
                             !result.startsWith("No readable text", ignoreCase = true)
-                        val chosenLocalId = if (shouldSummarizeScreen) {
-                            if (localLlm.hasModelFile(sNow.localModel)) sNow.localModel else localLlm.firstAvailableModelId()
-                        } else null
+                        val chosenLocalId = if (shouldSummarizeScreen) prewarmLocalId else null
 
                         if (chosenLocalId != null) {
                             val summaryReply = runCatching {
@@ -1386,26 +1426,14 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
 
                     else -> {
                         val currentSettings = _uiState.value.settings
-                        val isCloudProvider = currentSettings.provider != Provider.ORBI_TOOLS &&
-                            currentSettings.provider != Provider.LOCAL
                         val useLocalDirectly = currentSettings.provider == Provider.LOCAL && !forceAi
                         val useLocalForSmartOrbiTools = currentSettings.provider == Provider.ORBI_TOOLS &&
                             currentSettings.orbiToolsModel == Models.ORBI_TOOLS_SMART_ID &&
                             !forceAi
-                        val inOngoingCloudChat = hasCloudAssistantTurn(history)
-                        val tryLocalFirstRouter = isCloudProvider &&
-                            !forceAi &&
-                            !inOngoingCloudChat &&
-                            attachments.isEmpty() &&
-                            currentSettings.localAiEnabled &&
-                            currentSettings.localFirstRouter &&
-                            LocalLlmManager.shouldTryLocalRouter(effectiveText) &&
-                            localLlm.firstAvailableModelId() != null
 
                         var handledLocally = false
-                        val smartOrbiToolsPref = currentSettings.orbiToolsModel == Models.ORBI_TOOLS_SMART_ID
-                        if (useLocalDirectly || useLocalForSmartOrbiTools || tryLocalFirstRouter) {
-                            val localBadgeName = if (useLocalForSmartOrbiTools || (tryLocalFirstRouter && smartOrbiToolsPref)) {
+                        if (useLocalDirectly || useLocalForSmartOrbiTools) {
+                            val localBadgeName = if (useLocalForSmartOrbiTools) {
                                 "OrbiTools Smart"
                             } else {
                                 "Local AI"
@@ -1431,14 +1459,12 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                                     localLlm.firstAvailableModelId()
                                 }
                                 if (chosenLocalId == null) {
-                                    if (!tryLocalFirstRouter) {
-                                        val missingMsg = lang.t(
-                                            "OrbiTools Smart & Local AI need an offline model first. Open Settings → AI & Phone → On-Device Local AI to download Qwen3 0.6B (free) or import a .litertlm file.",
-                                            "OrbiTools Smart ja Paikallinen AI vaativat offline-mallin. Avaa Asetukset → AI & Puhelin → Paikallinen AI ladataksesi ilmaisen Qwen3 0.6B -mallin tai tuodaksesi .litertlm-tiedoston.",
-                                        )
-                                        deliverAnswer(missingMsg, localBadgeName, spoken, thinking = null, steps = emptyList(), inAssist = inAssist, sourcePrompt = text)
-                                        handledLocally = true
-                                    }
+                                    val missingMsg = lang.t(
+                                        "OrbiTools Smart & Local AI need an offline model first. Open Settings → AI & Phone → On-Device Local AI to download Qwen3 0.6B (free) or import a .litertlm file.",
+                                        "OrbiTools Smart ja Paikallinen AI vaativat offline-mallin. Avaa Asetukset → AI & Puhelin → Paikallinen AI ladataksesi ilmaisen Qwen3 0.6B -mallin tai tuodaksesi .litertlm-tiedoston.",
+                                    )
+                                    deliverAnswer(missingMsg, localBadgeName, spoken, thinking = null, steps = emptyList(), inAssist = inAssist, sourcePrompt = text)
+                                    handledLocally = true
                                 } else {
                                     val outcome = localLlm.respondRouted(
                                         ask = Ask(
@@ -1450,60 +1476,54 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                                             accessibilityEnabled = OrbiAccessibilityService.isEnabled,
                                             summaryVoice = currentSettings.voiceSummaryOnly,
                                             onStep = { stepText ->
-                                                scope.launch { pushStep(stepText) }
+                                                if (isRunCancelled()) throw CancellationException("Stopped by user")
+                                                scope.launch { if (!isRunCancelled()) pushStep(stepText) }
                                             },
                                             onStreamText = { partial ->
+                                                if (isRunCancelled()) throw CancellationException("Stopped by user")
                                                 scope.launch {
-                                                    _uiState.update { it.copy(streamingText = partial) }
+                                                    if (!isRunCancelled()) _uiState.update { it.copy(streamingText = partial) }
                                                 }
                                             },
                                             onStreamThinking = { partialThinking ->
+                                                if (isRunCancelled()) throw CancellationException("Stopped by user")
                                                 scope.launch {
-                                                    _uiState.update { it.copy(streamingThinking = partialThinking) }
+                                                    if (!isRunCancelled()) _uiState.update { it.copy(streamingThinking = partialThinking) }
                                                 }
                                             },
+                                            isCancelled = { isRunCancelled() },
+                                            customLocalPrompt = currentSettings.customLocalPrompt,
+                                            customCloudPrompt = currentSettings.customCloudPrompt,
                                         ),
                                         modelId = chosenLocalId,
                                         useGpu = currentSettings.localUseGpu,
                                         autoUnloadMinutes = currentSettings.localAutoUnloadMinutes,
                                         tools = actions,
-                                        allowCloudEscalation = tryLocalFirstRouter,
                                         toolFocused = useLocalForSmartOrbiTools,
                                     )
-                                    if (outcome.escalateToCloud && tryLocalFirstRouter) {
-                                        val cloudLabel = Models.shortLabel(currentSettings.model)
-                                        pushStep(
-                                            lang.t(
-                                                "Escalating to $cloudLabel…",
-                                                "Siirretään mallille $cloudLabel…",
-                                            )
+                                    val reply = outcome.reply
+                                    _uiState.update {
+                                        it.copy(
+                                            sessionRequests = it.sessionRequests + 1,
+                                            sessionTokens = it.sessionTokens + reply.usage.totalTokens,
+                                            notes = noteStore.all(),
                                         )
-                                        handledLocally = false
-                                    } else {
-                                        val reply = outcome.reply
-                                        _uiState.update {
-                                            it.copy(
-                                                sessionRequests = it.sessionRequests + 1,
-                                                sessionTokens = it.sessionTokens + reply.usage.totalTokens,
-                                                notes = noteStore.all(),
-                                            )
-                                        }
-                                        val badge = if (useLocalForSmartOrbiTools || (tryLocalFirstRouter && smartOrbiToolsPref)) {
-                                            "OrbiTools Smart · ${Models.shortLabel(chosenLocalId)}"
-                                        } else {
-                                            Models.badgeLabel(chosenLocalId)
-                                        }
-                                        deliverAnswer(
-                                            reply = reply.text,
-                                            modelLabel = badge,
-                                            spoken = spoken,
-                                            thinking = reply.thinking,
-                                            steps = recordedSteps.toList(),
-                                            inAssist = inAssist,
-                                            sourcePrompt = text,
-                                        )
-                                        handledLocally = true
                                     }
+                                    val badge = if (useLocalForSmartOrbiTools) {
+                                        "OrbiTools Smart · ${Models.shortLabel(chosenLocalId)}"
+                                    } else {
+                                        Models.badgeLabel(chosenLocalId)
+                                    }
+                                    deliverAnswer(
+                                        reply = reply.text,
+                                        modelLabel = badge,
+                                        spoken = spoken,
+                                        thinking = reply.thinking,
+                                        steps = recordedSteps.toList(),
+                                        inAssist = inAssist,
+                                        sourcePrompt = text,
+                                    )
+                                    handledLocally = true
                                 }
                             }
                         }
@@ -1587,18 +1607,24 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                                     summaryVoice = s.voiceSummaryOnly,
                                     attachments = hydratedAttachments,
                                     onStep = { stepText ->
-                                        scope.launch { pushStep(stepText) }
+                                        if (isRunCancelled()) throw CancellationException("Stopped by user")
+                                        scope.launch { if (!isRunCancelled()) pushStep(stepText) }
                                     },
                                     onStreamText = { partial ->
+                                        if (isRunCancelled()) throw CancellationException("Stopped by user")
                                         scope.launch {
-                                            _uiState.update { it.copy(streamingText = partial) }
+                                            if (!isRunCancelled()) _uiState.update { it.copy(streamingText = partial) }
                                         }
                                     },
                                     onStreamThinking = { partialThinking ->
+                                        if (isRunCancelled()) throw CancellationException("Stopped by user")
                                         scope.launch {
-                                            _uiState.update { it.copy(streamingThinking = partialThinking) }
+                                            if (!isRunCancelled()) _uiState.update { it.copy(streamingThinking = partialThinking) }
                                         }
                                     },
+                                    isCancelled = { isRunCancelled() },
+                                    customLocalPrompt = s.customLocalPrompt,
+                                    customCloudPrompt = s.customCloudPrompt,
                                 )
                             )
                         }
@@ -1648,39 +1674,42 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (isRunCancelled()) return@launch
                 val errText = e.message ?: e.toString()
                 if (!inAssist) addNote(errText)
                 _uiState.update { it.copy(currentAssistAnswer = errText) }
                 updateOrb(OrbState.READY)
             } finally {
-                OrbiScreenIndicatorOverlay.setActiveControl(app, false)
-                _uiState.update {
-                    it.copy(
-                        status = "",
-                        liveSteps = emptyList(),
-                        streamingText = "",
-                        streamingThinking = "",
-                        isScreenControlling = false,
-                        screenControlAction = null,
-                    )
-                }
-                if (_uiState.value.orb == OrbState.THINKING) {
-                    updateOrb(OrbState.READY)
-                }
-                if (inAssist) {
-                    if (assistSavedChatId != null) {
-                        persistAssistSavedChat()
+                if (activeRunGeneration.get() == runId) {
+                    OrbiScreenIndicatorOverlay.setActiveControl(app, false)
+                    _uiState.update {
+                        it.copy(
+                            status = "",
+                            liveSteps = emptyList(),
+                            streamingText = "",
+                            streamingThinking = "",
+                            isScreenControlling = false,
+                            screenControlAction = null,
+                        )
                     }
-                } else {
-                    persistCurrentChat()
-                }
+                    if (_uiState.value.orb == OrbState.THINKING) {
+                        updateOrb(OrbState.READY)
+                    }
+                    if (inAssist) {
+                        if (assistSavedChatId != null) {
+                            persistAssistSavedChat()
+                        }
+                    } else {
+                        persistCurrentChat()
+                    }
 
-                // Auto-drain next prompt in queue if not stopped manually
-                if (!stoppedManually) {
-                    val next = _uiState.value.queuedPrompts.firstOrNull()
-                    if (next != null) {
-                        _uiState.update { it.copy(queuedPrompts = it.queuedPrompts.drop(1)) }
-                        scope.launch { send(next.text, next.spoken, next.attachments) }
+                    // Auto-drain next prompt in queue if not stopped manually
+                    if (!stoppedManually) {
+                        val next = _uiState.value.queuedPrompts.firstOrNull()
+                        if (next != null) {
+                            _uiState.update { it.copy(queuedPrompts = it.queuedPrompts.drop(1)) }
+                            scope.launch { send(next.text, next.spoken, next.attachments) }
+                        }
                     }
                 }
             }
@@ -1690,6 +1719,7 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
     fun stop() {
         val pcActive = _uiState.value.pcRemote.isActive && !_uiState.value.isAssistMode
         stoppedManually = true
+        activeRunGeneration.incrementAndGet()
         stopConfirmListening()
         silenceHandler.removeCallbacks(silenceRunnable)
         if (pcActive) {
@@ -1700,8 +1730,10 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
             updateOrb(OrbState.READY)
             return
         }
+        OkHttpPost.cancelAll()
         localLlm.cancelActiveGeneration()
         activeJob?.cancel()
+        activeJob = null
         speaker.stop()
         listener.cancel()
         OrbiScreenIndicatorOverlay.setActiveControl(app, false)
@@ -1898,6 +1930,7 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                     draftTokens = combinedTokens,
                 )
             }
+            prewarmLocalIfLikelyNeeded(combinedCorrected)
             startConfirmListening()
         } else {
             val attachments = _uiState.value.pendingAttachments
@@ -2124,6 +2157,29 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
             _uiState.update { it.copy(assistChatTitle = title) }
         }
         refreshChats()
+    }
+
+    private fun prewarmLocalIfLikelyNeeded(candidateText: String) {
+        val s = _uiState.value.settings
+        if (!s.localAiEnabled) return
+        val chosenLocalId = if (localLlm.hasModelFile(s.localModel)) {
+            s.localModel
+        } else {
+            localLlm.firstAvailableModelId()
+        } ?: return
+
+        val fast = FastCommands.parse(candidateText)
+        val smartEnabled = s.orbiToolsModel == Models.ORBI_TOOLS_SMART_ID
+        val willUseLocal = when {
+            fast is Fast.Tool && fast.name == "read_screen" -> smartEnabled
+            fast != null -> false
+            s.provider == Provider.LOCAL -> true
+            s.provider == Provider.ORBI_TOOLS && s.orbiToolsModel == Models.ORBI_TOOLS_SMART_ID -> true
+            else -> false
+        }
+        if (willUseLocal) {
+            localLlm.prewarm(chosenLocalId, s.localUseGpu, s.localAutoUnloadMinutes, s.lang)
+        }
     }
 
     private fun joinText(a: String, b: String): String =
