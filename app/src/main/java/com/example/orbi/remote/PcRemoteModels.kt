@@ -351,7 +351,36 @@ object PcRemoteJsonParser {
             "system", "note", "info", "notice", "error" -> "note"
             else -> "assistant"
         }
-        val text = obj.optString("text", obj.optString("content", obj.optString("body", "")))
+        val baseText = obj.optString("text", obj.optString("content", obj.optString("body", "")))
+        val extraLinks = buildList {
+            val singleUrl = obj.optString("download_url", obj.optString("url", "")).trim()
+            if (singleUrl.isNotBlank() && !baseText.contains(singleUrl)) {
+                val label = obj.optString("filename", obj.optString("file_name", "")).ifBlank {
+                    singleUrl.substringAfterLast('/').substringBefore('?').ifBlank { "Download" }
+                }
+                add("[$label]($singleUrl)")
+            }
+            for (arrKey in listOf("files", "links", "downloads", "artifacts")) {
+                val arr = obj.optJSONArray(arrKey) ?: continue
+                for (j in 0 until arr.length()) {
+                    val el = arr.opt(j)
+                    when (el) {
+                        is String -> if (el.isNotBlank() && !baseText.contains(el)) add(el)
+                        is JSONObject -> {
+                            val u = el.optString("url", el.optString("download_url", el.optString("href", ""))).trim()
+                            if (u.isNotBlank() && !baseText.contains(u)) {
+                                val name = el.optString("name", el.optString("filename", el.optString("label", "")))
+                                    .ifBlank { u.substringAfterLast('/').substringBefore('?').ifBlank { "Download" } }
+                                add("[$name]($u)")
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        val text = if (extraLinks.isEmpty()) baseText else {
+            listOf(baseText, extraLinks.joinToString("\n")).filter { it.isNotBlank() }.joinToString("\n\n")
+        }
         if (text.isBlank()) return null
 
         val id = obj.optString("id", "").ifBlank {

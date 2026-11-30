@@ -496,6 +496,7 @@ fun ChatScreen(
                             askAiPrompt = precedingPrompt,
                             onAskAiInstead = onAskAiInstead,
                             turnIndex = idx,
+                            baseUrl = if (isPcMode) pc.baseUrl else null,
                         )
                     }
                     if (showStreamingBubble) {
@@ -857,6 +858,7 @@ private fun MessageBubble(
     askAiPrompt: String? = null,
     onAskAiInstead: ((String) -> Unit)? = null,
     turnIndex: Int = 0,
+    baseUrl: String? = null,
 ) {
     val ext = OrbiThemeTokens.extended
     val clipboard = LocalClipboardManager.current
@@ -944,6 +946,7 @@ private fun MessageBubble(
                         markdown = turn.text,
                         textColor = MaterialTheme.colorScheme.onSurface,
                         lang = lang,
+                        baseUrl = baseUrl,
                     )
                 }
             }
