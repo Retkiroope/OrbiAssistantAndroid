@@ -237,17 +237,32 @@ class GeminiBrain(
                 if (ask.isCancelled() || Thread.currentThread().isInterrupted) {
                     throw CancellationException("Stopped by user")
                 }
+                val imgMatch = Regex("^\\[\\[SCREEN_IMAGE_JPEG_BASE64:([A-Za-z0-9+/=]+)\\]\\]\\n?").find(result)
+                val cleanResult = if (imgMatch != null) result.removeRange(imgMatch.range) else result
                 resultParts.put(
                     JSONObject().apply {
                         put(
                             "functionResponse",
                             JSONObject().apply {
                                 put("name", name)
-                                put("response", JSONObject().apply { put("result", result) })
+                                put("response", JSONObject().apply { put("result", cleanResult) })
                             }
                         )
                     }
                 )
+                if (imgMatch != null) {
+                    resultParts.put(
+                        JSONObject().apply {
+                            put(
+                                "inlineData",
+                                JSONObject().apply {
+                                    put("mimeType", "image/jpeg")
+                                    put("data", imgMatch.groupValues[1])
+                                }
+                            )
+                        }
+                    )
+                }
             }
             contents.put(JSONObject().apply {
                 put("role", "user")

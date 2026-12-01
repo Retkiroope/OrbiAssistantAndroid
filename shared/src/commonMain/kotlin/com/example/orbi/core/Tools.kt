@@ -157,6 +157,10 @@ object PhoneTools {
             ),
         ),
         ToolSpec(
+            name = "capture_screen_vision",
+            description = "Capture a live visual screenshot of the current phone screen (Android 11+ Accessibility Service) and attach it as an image so you can see graphics, icons, game canvases, charts, and non-text UI. Use when read_screen text is not enough.",
+        ),
+        ToolSpec(
             name = "tap_screen",
             description = "Tap or click text, a button, a label, or exact (x, y) pixel coordinates on screen (requires Accessibility Service).",
             params = listOf(
@@ -273,6 +277,7 @@ object PhoneTools {
         "flip_coin" -> lang.t("Flipping coin…", "Heitetään kolikkoa…")
         "roll_dice" -> lang.t("Rolling dice…", "Heitetään noppaa…")
         "read_screen" -> lang.t("Reading screen…", "Luetaan ruudun sisältöä…")
+        "capture_screen_vision" -> lang.t("Viewing screen…", "Katsotaan ruutua…")
         "tap_screen" -> lang.t("Tapping screen…", "Painetaan ruudulta…")
         "drag_screen" -> lang.t("Dragging on screen…", "Vedetään ruudulla…")
         "run_screen_steps" -> lang.t("Running screen steps…", "Suoritetaan näytön vaiheita…")

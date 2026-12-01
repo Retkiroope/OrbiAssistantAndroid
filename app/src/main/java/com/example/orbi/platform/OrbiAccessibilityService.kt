@@ -5,12 +5,15 @@ import android.accessibilityservice.GestureDescription
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
+import android.graphics.Bitmap
 import android.graphics.Path
 import android.graphics.Rect
 import android.os.Build
 import android.os.Bundle
 import android.os.Handler
 import android.os.Looper
+import android.util.Base64
+import android.view.Display
 import android.view.accessibility.AccessibilityEvent
 import android.view.accessibility.AccessibilityNodeInfo
 import android.view.accessibility.AccessibilityWindowInfo
@@ -20,8 +23,10 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import java.io.ByteArrayOutputStream
 import java.util.concurrent.CountDownLatch
 import java.util.concurrent.TimeUnit
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.math.hypot
 import kotlin.math.roundToInt
 
@@ -77,6 +82,66 @@ class OrbiAccessibilityService : AccessibilityService() {
         val picked = candidates.firstOrNull()?.second ?: rootInActiveWindow ?: return null
         runCatching { picked.refresh() }
         return picked
+    }
+
+    fun captureScreenJpegBase64(maxDim: Int = 1080, quality: Int = 72): String? {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.R) return null
+        val resultRef = AtomicReference<String?>(null)
+        val latch = CountDownLatch(1)
+        OrbiScreenIndicatorOverlay.hideImmediately(this)
+        OrbiFloatingOverlay.setTouchPassThroughSync(this, true)
+        return try {
+            takeScreenshot(
+                Display.DEFAULT_DISPLAY,
+                mainExecutor,
+                object : TakeScreenshotCallback {
+                    override fun onSuccess(screenshot: ScreenshotResult) {
+                        try {
+                            val hw = screenshot.hardwareBuffer
+                            val cs = screenshot.colorSpace
+                            val wrapped = Bitmap.wrapHardwareBuffer(hw, cs)
+                            hw.close()
+                            if (wrapped != null) {
+                                val soft = wrapped.copy(Bitmap.Config.ARGB_8888, false)
+                                wrapped.recycle()
+                                if (soft != null) {
+                                    val w = soft.width
+                                    val h = soft.height
+                                    val scaled = if (w > maxDim || h > maxDim) {
+                                        val ratio = maxDim.toFloat() / maxOf(w, h).toFloat()
+                                        Bitmap.createScaledBitmap(
+                                            soft,
+                                            (w * ratio).roundToInt().coerceAtLeast(1),
+                                            (h * ratio).roundToInt().coerceAtLeast(1),
+                                            true,
+                                        ).also { if (it !== soft) soft.recycle() }
+                                    } else {
+                                        soft
+                                    }
+                                    val baos = ByteArrayOutputStream()
+                                    scaled.compress(Bitmap.CompressFormat.JPEG, quality, baos)
+                                    scaled.recycle()
+                                    resultRef.set(Base64.encodeToString(baos.toByteArray(), Base64.NO_WRAP))
+                                }
+                            }
+                        } catch (_: Throwable) {
+                        } finally {
+                            latch.countDown()
+                        }
+                    }
+
+                    override fun onFailure(errorCode: Int) {
+                        latch.countDown()
+                    }
+                },
+            )
+            latch.await(4, TimeUnit.SECONDS)
+            resultRef.get()
+        } catch (_: Throwable) {
+            null
+        } finally {
+            OrbiFloatingOverlay.setTouchPassThroughSync(this, false)
+        }
     }
 
     fun readScreenText(includeCoordinates: Boolean = false): String {

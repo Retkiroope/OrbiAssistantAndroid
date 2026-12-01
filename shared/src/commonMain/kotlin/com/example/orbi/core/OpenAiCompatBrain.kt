@@ -246,12 +246,30 @@ class OpenAiCompatBrain(
                 if (ask.isCancelled() || Thread.currentThread().isInterrupted) {
                     throw CancellationException("Stopped by user")
                 }
+                val imgMatch = Regex("^\\[\\[SCREEN_IMAGE_JPEG_BASE64:([A-Za-z0-9+/=]+)\\]\\]\\n?").find(result)
+                val cleanResult = if (imgMatch != null) result.removeRange(imgMatch.range) else result
                 messages.put(JSONObject().apply {
                     put("role", "tool")
                     put("tool_call_id", callId)
                     put("name", name)
-                    put("content", result)
+                    put("content", cleanResult)
                 })
+                if (imgMatch != null) {
+                    messages.put(JSONObject().apply {
+                        put("role", "user")
+                        put(
+                            "content",
+                            JSONArray().apply {
+                                put(JSONObject().put("type", "text").put("text", "Attached live screen screenshot from capture_screen_vision:"))
+                                put(
+                                    JSONObject()
+                                        .put("type", "image_url")
+                                        .put("image_url", JSONObject().put("url", "data:image/jpeg;base64,${imgMatch.groupValues[1]}"))
+                                )
+                            }
+                        )
+                    })
+                }
             }
         }
 

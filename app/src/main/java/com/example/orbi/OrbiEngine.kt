@@ -176,6 +176,7 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
     private var activeJob: Job? = null
     private var confirmJob: Job? = null
     private var isConfirmMode: Boolean = false
+    private var dictateToFieldMode: Boolean = false
     @Volatile
     private var stoppedManually: Boolean = false
     private val activeRunGeneration = AtomicLong(0L)
@@ -1856,6 +1857,36 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
         }
     }
 
+    fun dictateToFieldStart() {
+        val snapshot = _uiState.value
+        if (snapshot.license.isLocked) return
+        if (OrbiAccessibilityService.instance == null) {
+            _uiState.update {
+                it.copy(
+                    currentAssistAnswer = it.lang.t(
+                        "Enable Orbi Accessibility Service in Settings to dictate straight into text boxes.",
+                        "Ota Orbin esteettömyyspalvelu käyttöön Asetuksissa sanellaksesi suoraan tekstikenttiin.",
+                    )
+                )
+            }
+            return
+        }
+        stopConfirmListening()
+        speaker.stop()
+        silenceHandler.removeCallbacks(silenceRunnable)
+        dictateToFieldMode = true
+        draftBase = ""
+        _uiState.update {
+            it.copy(
+                draft = "",
+                status = it.lang.t("Dictating into field…", "Sanellaan kenttään…"),
+                currentAssistAnswer = null,
+            )
+        }
+        updateOrb(OrbState.LISTENING)
+        listener.start(snapshot.lang, fastSilence = true)
+    }
+
     fun talkEnd() {
         silenceHandler.removeCallbacks(silenceRunnable)
         if (_uiState.value.orb == OrbState.LISTENING && !isConfirmMode) {
@@ -1924,6 +1955,7 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
 
         val primaryRaw = candidates.firstOrNull().orEmpty()
         if (primaryRaw.isBlank()) {
+            dictateToFieldMode = false
             _uiState.update { it.copy(draft = draftBase) }
             return
         }
@@ -1931,6 +1963,30 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
         val analysis = speechLearner.analyzeCandidates(candidates)
         val combinedRaw = joinText(draftBase, analysis.rawPrimary)
         val combinedCorrected = joinText(draftBase, analysis.correctedText)
+
+        if (dictateToFieldMode) {
+            dictateToFieldMode = false
+            val cleaned = combinedCorrected
+                .replace(Regex("^(?:um+|uh+|er+|ah+|niinku|tota|öö+)\\s*[,.:;-]?\\s*", RegexOption.IGNORE_CASE), "")
+                .replace(Regex("\\s{2,}"), " ")
+                .trim()
+                .replaceFirstChar { ch -> if (ch.isLowerCase()) ch.titlecase() else ch.toString() }
+            _uiState.update { it.copy(draft = "", draftFromSpeech = false, draftTokens = emptyList()) }
+            if (cleaned.isNotEmpty()) {
+                scope.launch(Dispatchers.IO) {
+                    val res = OrbiAccessibilityService.instance
+                        ?.typeTextIntoField(cleaned, fieldHint = null, append = true, submit = false)
+                    val ok = res?.first == true
+                    _uiState.update {
+                        it.copy(
+                            status = if (ok) it.lang.t("Dictated ✓", "Saneltu ✓")
+                            else (res?.second ?: it.lang.t("Focus a text box first", "Valitse tekstikenttä ensin")),
+                        )
+                    }
+                }
+            }
+            return
+        }
 
         // Prepend draftBase tokens if user appended to an existing draft
         val baseTokens = if (draftBase.isNotBlank()) {

@@ -106,8 +106,8 @@ fun OrbiLicenseGateScreen(
             Text(
                 text = license.message.ifBlank {
                     lang.t(
-                        "Your 1-hour free trial has ended. Enter your Orbi license key to continue using Orbi.",
-                        "1 tunnin ilmainen kokeilu on päättynyt. Syötä Orbi-lisenssiavaimesi jatkaaksesi.",
+                        "Your 24-hour free trial has ended. Enter your Orbi license key to continue using Orbi.",
+                        "24 tunnin ilmainen kokeilu on päättynyt. Syötä Orbi-lisenssiavaimesi jatkaaksesi.",
                     )
                 },
                 style = MaterialTheme.typography.bodyMedium,
@@ -218,7 +218,14 @@ internal fun AndroidLicenseSettingsCard(
                         isActivated -> lang.t("Orbi Licensed · Activated", "Orbi-lisenssi · Aktivoitu")
                         license.isTrial -> {
                             val mins = ((license.secondsLeft + 59) / 60).coerceAtLeast(1)
-                            lang.t("1-hour free trial · $mins min left", "1 tunnin kokeilu · $mins min jäljellä")
+                            val remStr = if (mins >= 60) {
+                                val h = mins / 60
+                                val m = mins % 60
+                                if (m > 0) "${h}h ${m}m" else "${h}h"
+                            } else {
+                                "$mins min"
+                            }
+                            lang.t("24-hour free trial · $remStr left", "24 h kokeilu · $remStr jäljellä")
                         }
                         license.isDebugBypass -> lang.t("Debug build (trial enforced in release)", "Kehitysversio (kokeilu julkaisuversiossa)")
                         else -> lang.t("Trial ended · Activation required", "Kokeilu päättynyt · Aktivointi vaaditaan")

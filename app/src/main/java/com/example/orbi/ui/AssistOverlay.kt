@@ -40,6 +40,7 @@ import androidx.compose.material.icons.filled.CheckCircle
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.DragIndicator
 import androidx.compose.material.icons.filled.Edit
+import androidx.compose.material.icons.filled.KeyboardVoice
 import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Remove
 import androidx.compose.material.icons.filled.Stop
@@ -783,6 +784,26 @@ fun AssistChipOverlay(
                     }
 
                     if (state.orb == OrbState.READY) {
+                        if (state.accessibilityEnabled) {
+                            IconButton(
+                                onClick = {
+                                    engine.stopConfirmListening()
+                                    engine.dictateToFieldStart()
+                                },
+                                modifier = Modifier
+                                    .size(44.dp)
+                                    .clip(CircleShape)
+                                    .background(MaterialTheme.colorScheme.surfaceVariant)
+                                    .testTag("overlay_dictate_field_button"),
+                            ) {
+                                Icon(
+                                    imageVector = Icons.Filled.KeyboardVoice,
+                                    contentDescription = lang.t("Dictate into active text box", "Sanele aktiiviseen tekstikenttään"),
+                                    tint = MaterialTheme.colorScheme.primary,
+                                    modifier = Modifier.size(19.dp),
+                                )
+                            }
+                        }
                         IconButton(
                             onClick = {
                                 engine.stopConfirmListening()

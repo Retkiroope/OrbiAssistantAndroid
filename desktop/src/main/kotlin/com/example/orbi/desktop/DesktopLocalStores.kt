@@ -52,6 +52,7 @@ class DesktopPrefsStore(private val dataDir: File) : RemoteSessionStore {
             autoMinimizePopupOnBackground = obj.optBoolean("auto_minimize_popup_on_bg", false),
             customLocalPrompt = obj.optString("custom_local_prompt", ""),
             customCloudPrompt = obj.optString("custom_cloud_prompt", ""),
+            onboardingCompleted = obj.optBoolean("onboarding_completed", obj.length() > 0),
         )
     }
 
@@ -83,6 +84,7 @@ class DesktopPrefsStore(private val dataDir: File) : RemoteSessionStore {
             put("auto_minimize_popup_on_bg", s.autoMinimizePopupOnBackground)
             put("custom_local_prompt", s.customLocalPrompt)
             put("custom_cloud_prompt", s.customCloudPrompt)
+            put("onboarding_completed", s.onboardingCompleted)
         }
         writeJson(prefsFile, obj)
     }

@@ -95,6 +95,7 @@ class PhoneActions(private val ctx: Context, private val notes: NoteStore) : Too
                 if (list.isEmpty()) "No saved notes yet." else list.joinToString("\n") { "- $it" }
             }
             "read_screen" -> readScreen(bool("include_coordinates", false))
+            "capture_screen_vision" -> captureScreenVision()
             "tap_screen" -> tapScreen(str("target"), int("x"), int("y"))
             "drag_screen" -> dragScreen(
                 from = str("from").ifEmpty { null },
@@ -232,6 +233,15 @@ class PhoneActions(private val ctx: Context, private val notes: NoteStore) : Too
             ?: return "Accessibility Service is off. Enable Orbi in Settings > Accessibility to read the screen."
         onScreenControlStarted?.invoke("read_screen", false)
         return service.readScreenText(includeCoordinates = includeCoordinates)
+    }
+
+    private fun captureScreenVision(): String {
+        val service = OrbiAccessibilityService.instance
+            ?: return "Accessibility Service is off. Enable Orbi in Settings > Accessibility to view the screen."
+        onScreenControlStarted?.invoke("capture_screen_vision", false)
+        val b64 = service.captureScreenJpegBase64()
+            ?: return "Could not capture screen image (requires Android 11+ with Accessibility Service enabled)."
+        return "[[SCREEN_IMAGE_JPEG_BASE64:$b64]]\nLive screenshot of the active Android screen attached."
     }
 
     private fun tapScreen(target: String, x: Int? = null, y: Int? = null): String {

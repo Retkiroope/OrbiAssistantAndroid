@@ -31,6 +31,7 @@ data class Settings(
     val autoMinimizePopupOnBackground: Boolean = false,
     val customLocalPrompt: String = "",
     val customCloudPrompt: String = "",
+    val onboardingCompleted: Boolean = true,
 ) {
     val model: String
         get() = when (provider) {

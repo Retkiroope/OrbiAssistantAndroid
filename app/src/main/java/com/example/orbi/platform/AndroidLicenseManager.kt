@@ -302,6 +302,13 @@ class AndroidLicenseManager(
         val leftSec = (TRIAL_SECONDS - (nowSec - startSec)).coerceAtLeast(0L).toInt()
         if (leftSec > 0) {
             val mins = ((leftSec + 59) / 60).coerceAtLeast(1)
+            val leftLabel = if (mins >= 60) {
+                val hrs = mins / 60
+                val rem = mins % 60
+                if (rem > 0) "${hrs}h ${rem}m left" else "${hrs}h left"
+            } else {
+                "$mins min left"
+            }
             return LicenseState(
                 enforced = true,
                 valid = true,
@@ -310,7 +317,7 @@ class AndroidLicenseManager(
                 tier = "trial",
                 maskedKey = null,
                 secondsLeft = leftSec,
-                message = "Free trial · $mins min left",
+                message = "24-hour free trial · $leftLabel",
             )
         }
 
@@ -322,7 +329,7 @@ class AndroidLicenseManager(
             tier = "none",
             maskedKey = null,
             secondsLeft = 0,
-            message = "Your 1-hour free trial has ended. Enter your Orbi license key to continue.",
+            message = "Your 24-hour free trial has ended. Enter your Orbi license key to continue.",
         )
     }
 
@@ -332,7 +339,7 @@ class AndroidLicenseManager(
         private const val PREFS_NAME = "orbi_license"
         private const val REVALIDATE_SECONDS = 7L * 24L * 3600L
         private const val OFFLINE_GRACE_SECONDS = 30L * 24L * 3600L
-        private const val TRIAL_SECONDS = 60L * 60L // 1-hour free trial
+        private const val TRIAL_SECONDS = 24L * 60L * 60L // 24-hour free trial
         private const val NET_RETRY_MS = 15L * 60L * 1000L
     }
 }

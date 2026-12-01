@@ -60,6 +60,10 @@ class Prefs(context: Context) {
         autoMinimizePopupOnBackground = sp.getBoolean("auto_minimize_popup_on_bg", false),
         customLocalPrompt = sp.getString("custom_local_prompt", "").orEmpty(),
         customCloudPrompt = sp.getString("custom_cloud_prompt", "").orEmpty(),
+        onboardingCompleted = sp.getBoolean(
+            "onboarding_completed",
+            sp.contains("brain") || sp.contains("language"),
+        ),
     )
 
     fun save(s: Settings) {
@@ -89,6 +93,7 @@ class Prefs(context: Context) {
             .putBoolean("auto_minimize_popup_on_bg", s.autoMinimizePopupOnBackground)
             .putString("custom_local_prompt", s.customLocalPrompt)
             .putString("custom_cloud_prompt", s.customCloudPrompt)
+            .putBoolean("onboarding_completed", s.onboardingCompleted)
             .apply()
     }
 

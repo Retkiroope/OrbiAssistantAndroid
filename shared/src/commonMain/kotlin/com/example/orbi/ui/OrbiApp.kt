@@ -451,4 +451,17 @@ fun OrbiApp(
             onDismiss = { showPcChatsSheet = false },
         )
     }
+
+    if (!state.settings.onboardingCompleted && !state.license.isLocked) {
+        OrbiWelcomeWizardDialog(
+            state = state,
+            onUpdateSettings = vm::updateSettings,
+            onOpenAccessibilitySettings = vm::openAccessibilitySettings,
+            onTestOrRequestOverlay = vm::testOrRequestOverlay,
+            onRunStarterCommand = { cmd -> vm.send(cmd, spoken = false) },
+            onFinish = {
+                vm.updateSettings(state.settings.copy(onboardingCompleted = true))
+            },
+        )
+    }
 }

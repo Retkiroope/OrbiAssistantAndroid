@@ -268,11 +268,33 @@ class ClaudeBrain(
                 if (ask.isCancelled() || Thread.currentThread().isInterrupted) {
                     throw CancellationException("Stopped by user")
                 }
+                val imgMatch = Regex("^\\[\\[SCREEN_IMAGE_JPEG_BASE64:([A-Za-z0-9+/=]+)\\]\\]\\n?").find(output)
+                val cleanOutput = if (imgMatch != null) output.removeRange(imgMatch.range) else output
                 toolResults.put(
                     JSONObject().apply {
                         put("type", "tool_result")
                         put("tool_use_id", id)
-                        put("content", output)
+                        if (imgMatch != null) {
+                            put(
+                                "content",
+                                JSONArray().apply {
+                                    put(JSONObject().put("type", "text").put("text", cleanOutput))
+                                    put(
+                                        JSONObject()
+                                            .put("type", "image")
+                                            .put(
+                                                "source",
+                                                JSONObject()
+                                                    .put("type", "base64")
+                                                    .put("media_type", "image/jpeg")
+                                                    .put("data", imgMatch.groupValues[1])
+                                            )
+                                    )
+                                }
+                            )
+                        } else {
+                            put("content", cleanOutput)
+                        }
                         if (failed) put("is_error", true)
                     }
                 )
