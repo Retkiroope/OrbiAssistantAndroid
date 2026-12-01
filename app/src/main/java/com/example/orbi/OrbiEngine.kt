@@ -37,6 +37,8 @@ import com.example.orbi.data.AndroidRemoteSessionStore
 import com.example.orbi.data.Prefs
 import com.example.orbi.data.SecureKeys
 import com.example.orbi.data.Settings
+import com.example.BuildConfig
+import com.example.orbi.platform.AndroidLicenseManager
 import com.example.orbi.platform.AttachmentProcessor
 import com.example.orbi.platform.LocalLlmManager
 import com.example.orbi.platform.OrbiAccessibilityService
@@ -83,6 +85,7 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
     private val creditMonitor = CreditMonitor(File(app.filesDir, "credit_usage.json"))
     private val localLlm = LocalLlmManager(app)
     private val pcRemoteManager = PcRemoteManager(scope, AndroidRemoteSessionStore(prefs, keys))
+    private val licenseManager = AndroidLicenseManager(app, scope, isDebugBuild = BuildConfig.DEBUG)
     private val actions = PhoneActions(app, noteStore).apply {
         onScreenControlStarted = { toolName, opensExternalApp ->
             scope.launch {
@@ -209,7 +212,20 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
                 _uiState.update { it.copy(pcRemote = remoteState) }
             }
         }
+        scope.launch {
+            licenseManager.state.collect { lic ->
+                _uiState.update { it.copy(license = lic) }
+                if (lic.isLocked) {
+                    stop()
+                    OrbiFloatingOverlay.dismiss(app)
+                }
+            }
+        }
     }
+
+    fun activateLicense(key: String) = licenseManager.activateAsync(key)
+
+    fun refreshLicense() = licenseManager.refreshAsync(forceOnline = true)
 
     fun setAppInForeground(foreground: Boolean) {
         isAppInForeground = foreground
@@ -221,6 +237,7 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
             }
         } else {
             val snap = _uiState.value
+            if (snap.license.isLocked) return
             val autoMini = snap.settings.autoMinimizePopupOnBackground
             if ((snap.isBusy || snap.isScreenControlling || autoMini) && !OrbiFloatingOverlay.isShowing) {
                 autoOpenedOverlay = true
@@ -1078,6 +1095,7 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
     ) {
         val text = raw.trim()
         val snapshot = _uiState.value
+        if (snapshot.license.isLocked) return
         if (text.isEmpty() && attachments.isEmpty()) return
 
         val inAssist = snapshot.isAssistMode
@@ -1798,6 +1816,7 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
 
     fun talkStart() {
         val snapshot = _uiState.value
+        if (snapshot.license.isLocked) return
         val activeLang = if (snapshot.pcRemote.isActive && !snapshot.isAssistMode) {
             snapshot.pcRemote.lang
         } else {

@@ -215,9 +215,24 @@ data class DesktopHostState(
     val requestedSideTabNonce: Int = 0,
 )
 
+data class LicenseState(
+    val enforced: Boolean = false,
+    val valid: Boolean = true,
+    val isTrial: Boolean = false,
+    val isDebugBypass: Boolean = false,
+    val tier: String = "none",
+    val maskedKey: String? = null,
+    val secondsLeft: Int = 0,
+    val busy: Boolean = false,
+    val message: String = "",
+    val error: String? = null,
+) {
+    val isLocked: Boolean get() = enforced && !valid && !isDebugBypass
+}
+
 data class OrbiUiState(
     val settings: Settings = Settings(),
-    val appVersionLabel: String = "2.0.5",
+    val appVersionLabel: String = "2.0.6",
     val turns: List<Turn> = emptyList(),
     val draft: String = "",
     val draftFromSpeech: Boolean = false,
@@ -271,6 +286,7 @@ data class OrbiUiState(
     val localLlm: LocalLlmState = LocalLlmState(),
     val pcRemote: PcRemoteUiState = PcRemoteUiState(),
     val desktop: DesktopHostState = DesktopHostState(),
+    val license: LicenseState = LicenseState(),
     val openChatNonce: Int = 0,
 ) {
     val lang: Lang get() = settings.lang

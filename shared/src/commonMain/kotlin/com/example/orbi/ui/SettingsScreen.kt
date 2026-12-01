@@ -836,6 +836,15 @@ private fun AiAndPhoneSettingsTab(
         }
     }
 
+    if (!state.desktop.isDesktopApp) {
+        AndroidLicenseSettingsCard(
+            license = state.license,
+            lang = lang,
+            onActivate = controller::activateLicense,
+            onRefresh = controller::refreshLicense,
+        )
+    }
+
     SystemInstructionsSettingsSection(
         settings = settings,
         accessibilityEnabled = state.accessibilityEnabled,

@@ -98,6 +98,8 @@ interface OrbiController {
     fun desktopStartRemoteServer(port: Int? = null) {}
     fun desktopStopRemoteServer() {}
     fun desktopReconnectBridge() {}
+    fun activateLicense(key: String) {}
+    fun refreshLicense() {}
     fun desktopRegenerateRemotePin() {}
     fun desktopDisconnectAllRemoteClients() {}
     fun desktopRefreshUsage() {}

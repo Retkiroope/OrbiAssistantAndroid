@@ -236,6 +236,13 @@ fun OrbiApp(
                     )
                 }
             }
+        } else if (state.license.isLocked) {
+            OrbiLicenseGateScreen(
+                license = state.license,
+                lang = state.lang,
+                onActivate = vm::activateLicense,
+                onRefresh = vm::refreshLicense,
+            )
         } else {
             // =========================================================================
             // ANDROID PHONE NAVIGATION (Full-screen destinations)

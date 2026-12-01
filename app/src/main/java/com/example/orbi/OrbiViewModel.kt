@@ -116,4 +116,6 @@ class OrbiViewModel(private val app: Application) : AndroidViewModel(app), OrbiC
     override fun pcRemoveQueueItem(index: Int) = engine.pcRemoveQueueItem(index)
     override fun pcCancelTimer(label: String) = engine.pcCancelTimer(label)
     override fun pcRespondConfirm(id: String, allow: Boolean) = engine.pcRespondConfirm(id, allow)
+    override fun activateLicense(key: String) = engine.activateLicense(key)
+    override fun refreshLicense() = engine.refreshLicense()
 }
