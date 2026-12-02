@@ -163,6 +163,53 @@ data class DesktopPendingConfirm(
     val canAlways: Boolean = false,
 )
 
+data class DesktopLiveWatchAlert(
+    val nonce: Int = 0,
+    val objective: String = "",
+    val where: String = "",
+    val note: String = "",
+    val confidence: Int = 0,
+    val ts: String = "",
+    val triggeredAtMs: Long = 0L,
+)
+
+data class DesktopLiveWatchState(
+    val running: Boolean = false,
+    val testing: Boolean = false,
+    val objective: String = "",
+    val referencePath: String = "",
+    val hasReference: Boolean = false,
+    val backend: String = "gemini", // "gemini" | "ollama"
+    val geminiModel: String = "gemini-3.8-flash",
+    val ollamaModel: String = "gemma3:4b",
+    val intervalSec: Float = 3.0f,
+    val cooldownSec: Float = 8.0f,
+    val monitor: String = "main", // "main" | "all"
+    val minConfidence: Int = 65,
+    val smartSkip: Boolean = true,
+    val checksCount: Int = 0,
+    val skippedCount: Int = 0,
+    val hitsCount: Int = 0,
+    val lastCheckAt: String = "",
+    val lastLatencyMs: Int = 0,
+    val lastFound: Boolean = false,
+    val lastConfidence: Int = 0,
+    val lastLocation: String = "",
+    val lastSummary: String = "",
+    val lastError: String = "",
+    val lastHitAt: String = "",
+    val geminiReady: Boolean = false,
+    val ollamaRunning: Boolean = false,
+    val ollamaModels: List<String> = emptyList(),
+    val geminiModels: List<String> = listOf(
+        "gemini-3.8-flash",
+        "gemini-3.5-flash-lite",
+        "gemini-3.6-flash",
+        "gemini-3-flash-preview",
+    ),
+    val activeAlert: DesktopLiveWatchAlert? = null,
+)
+
 data class DesktopHostState(
     val isDesktopApp: Boolean = false,
     val isDev: Boolean = false,
@@ -201,6 +248,7 @@ data class DesktopHostState(
     val keyFeedbackOk: Boolean? = null,
     val keyFeedbackMode: String? = null,
     val remoteHost: DesktopRemoteHostStatus = DesktopRemoteHostStatus(),
+    val liveWatch: DesktopLiveWatchState = DesktopLiveWatchState(),
     val modes: List<PcRemoteModeOption> = emptyList(),
     val activeMode: String = "",
     val activeModelId: String = "",
@@ -232,7 +280,7 @@ data class LicenseState(
 
 data class OrbiUiState(
     val settings: Settings = Settings(),
-    val appVersionLabel: String = "2.0.6",
+    val appVersionLabel: String = "2.0.7",
     val turns: List<Turn> = emptyList(),
     val draft: String = "",
     val draftFromSpeech: Boolean = false,

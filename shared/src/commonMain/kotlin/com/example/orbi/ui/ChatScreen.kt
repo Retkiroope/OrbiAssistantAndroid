@@ -418,6 +418,51 @@ fun ChatScreen(
                     }
                 }
 
+                // Live Watch Pill (with live dot + hit badge)
+                val watchRunning = state.desktop.liveWatch.running
+                val watchActive = activeDesktopPanelTab == DesktopPanelTab.WATCH
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(if (watchActive || watchRunning) Color(0xFF1D2808) else Color(0xFF191C24))
+                        .border(
+                            width = 1.dp,
+                            color = if (watchActive || watchRunning) Color(0x88B8FF00) else Color(0xFF2B3140),
+                            shape = RoundedCornerShape(10.dp),
+                        )
+                        .clickable { onOpenDesktopTab(DesktopPanelTab.WATCH, null) }
+                        .padding(horizontal = 9.dp, vertical = 6.dp)
+                        .testTag("desktop_watch_header_button"),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                    Box(
+                        Modifier
+                            .size(6.dp)
+                            .clip(CircleShape)
+                            .background(if (watchRunning) MaterialTheme.colorScheme.primary else Color(0xFF646C7C))
+                    )
+                    Text(
+                        text = lang.t("Live", "Live"),
+                        style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.SemiBold),
+                        color = if (watchActive || watchRunning) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                    if (watchRunning && state.desktop.liveWatch.hitsCount > 0) {
+                        Text(
+                            text = "${state.desktop.liveWatch.hitsCount}",
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontWeight = FontWeight.ExtraBold,
+                            ),
+                            color = Color(0xFF0A0B0E),
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(999.dp))
+                                .background(MaterialTheme.colorScheme.primary)
+                                .padding(horizontal = 5.dp, vertical = 1.dp),
+                        )
+                    }
+                }
+
                 if (state.desktop.isDev || !state.desktop.sharedEdition) {
                     DesktopHeaderChip(
                         label = lang.t("Home", "Koti"),

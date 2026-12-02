@@ -9,6 +9,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -66,6 +67,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateMapOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -74,6 +76,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalClipboardManager
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.AnnotatedString
@@ -99,6 +103,7 @@ enum class DesktopPanelTab {
     STEPS,
     CHATS,
     REMOTE,
+    WATCH,
     HOME,
     SETTINGS,
 }
@@ -130,6 +135,7 @@ fun DesktopSidePanel(
             add(DesktopPanelTab.STEPS to lang.t("Steps", "Vaiheet"))
             add(DesktopPanelTab.CHATS to lang.t("Chats", "Chatit"))
             add(DesktopPanelTab.REMOTE to lang.t("Remote", "Etä"))
+            add(DesktopPanelTab.WATCH to lang.t("Live", "Live"))
             if (d.isDev || !d.sharedEdition) {
                 add(DesktopPanelTab.HOME to lang.t("Home", "Koti"))
             }
@@ -143,6 +149,7 @@ fun DesktopSidePanel(
             DesktopPanelTab.CHATS -> controller.refreshChats()
             DesktopPanelTab.HOME -> controller.desktopRefreshHome()
             DesktopPanelTab.REMOTE -> controller.refreshPlatformStatus()
+            DesktopPanelTab.WATCH -> controller.desktopRefreshLiveWatch(probe = true)
             DesktopPanelTab.SETTINGS -> {
                 controller.refreshPlatformStatus()
                 controller.desktopRefreshLocalAi()
@@ -236,6 +243,7 @@ fun DesktopSidePanel(
                     DesktopPanelTab.STEPS -> DesktopStepsPanelBody(state, lang)
                     DesktopPanelTab.CHATS -> DesktopChatsPanelBody(state, controller, lang)
                     DesktopPanelTab.REMOTE -> DesktopRemotePanelBody(state, controller, lang)
+                    DesktopPanelTab.WATCH -> DesktopLiveWatchPanelBody(state, controller, lang)
                     DesktopPanelTab.HOME -> DesktopHomePanelBody(state, controller, lang)
                     DesktopPanelTab.SETTINGS -> DesktopWindowsSettingsBody(
                         state = state,
@@ -2477,6 +2485,560 @@ private fun DesktopQuickBarSubTab(
                 }
             }
         }
+    }
+}
+
+// ============================================================================
+// LIVE SCREEN WATCH PANEL (Gemini Vision + Local Ollama Vision)
+// ============================================================================
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+private fun DesktopLiveWatchPanelBody(
+    state: OrbiUiState,
+    controller: OrbiController,
+    lang: Lang,
+) {
+    val w = state.desktop.liveWatch
+    var objective by remember { mutableStateOf(w.objective) }
+    var referencePath by remember { mutableStateOf(w.referencePath) }
+    var backend by remember { mutableStateOf(w.backend) }
+    var geminiModel by remember { mutableStateOf(w.geminiModel) }
+    var ollamaModel by remember { mutableStateOf(w.ollamaModel) }
+    var intervalSec by remember { mutableFloatStateOf(w.intervalSec) }
+    var cooldownSec by remember { mutableFloatStateOf(w.cooldownSec) }
+    var monitor by remember { mutableStateOf(w.monitor) }
+    var minConfidence by remember { mutableIntStateOf(w.minConfidence) }
+    var smartSkip by remember { mutableStateOf(w.smartSkip) }
+    var initializedFromHost by remember { mutableStateOf(false) }
+
+    // Hydrate local form fields once host snapshot/status arrives
+    LaunchedEffect(w.objective, w.referencePath, w.backend, w.geminiModel, w.ollamaModel, w.intervalSec, w.cooldownSec, w.monitor, w.minConfidence, w.smartSkip) {
+        if (!initializedFromHost && (w.objective.isNotBlank() || w.referencePath.isNotBlank() || w.geminiReady || w.ollamaRunning)) {
+            initializedFromHost = true
+            if (objective.isBlank()) objective = w.objective
+            if (referencePath.isBlank()) referencePath = w.referencePath
+            backend = w.backend
+            geminiModel = w.geminiModel
+            ollamaModel = w.ollamaModel
+            intervalSec = w.intervalSec
+            cooldownSec = w.cooldownSec
+            monitor = w.monitor
+            minConfidence = w.minConfidence
+            smartSkip = w.smartSkip
+        }
+    }
+
+    var refThumb by remember { mutableStateOf<ImageBitmap?>(null) }
+    LaunchedEffect(referencePath) {
+        refThumb = if (referencePath.isNotBlank()) {
+            runCatching { loadThumbnailBitmap(referencePath, 240) }.getOrNull()
+        } else null
+    }
+
+    val picker = rememberAttachmentPicker(
+        onPicked = { files ->
+            val first = files.firstOrNull().orEmpty().trim()
+            if (first.isNotBlank()) {
+                referencePath = first
+            }
+        },
+    )
+
+    val canStart = (objective.isNotBlank() || referencePath.isNotBlank()) && state.desktop.bridgeConnected
+
+    PanelSectionLabel(lang.t("LIVE SCREEN WATCH", "LIVE-NÄYTTÖVAHTI"))
+    PanelCard {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(9.dp)
+                        .clip(CircleShape)
+                        .background(if (w.running) MaterialTheme.colorScheme.primary else Color(0xFF646C7C)),
+                )
+                Text(
+                    text = if (w.running) {
+                        lang.t("Watching screen live", "Valvoo näyttöä livenä")
+                    } else {
+                        lang.t("Idle", "Valmiina")
+                    },
+                    style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.Bold),
+                    color = if (w.running) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurface,
+                )
+            }
+
+            IconButton(
+                onClick = { controller.desktopRefreshLiveWatch(probe = true) },
+                modifier = Modifier.size(28.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Refresh,
+                    contentDescription = lang.t("Refresh status", "Päivitä tila"),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+
+        // Action row: Start / Stop + Test Now
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            if (w.running) {
+                Button(
+                    onClick = { controller.desktopStopLiveWatch() },
+                    shape = RoundedCornerShape(11.dp),
+                    colors = ButtonDefaults.buttonColors(
+                        containerColor = Color(0xFF8B1E2D),
+                        contentColor = Color(0xFFFDF2F4),
+                    ),
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 7.dp),
+                    modifier = Modifier.weight(1f).height(34.dp).testTag("live_watch_stop_button"),
+                ) {
+                    Text(
+                        text = lang.t("Stop Watching", "Lopeta valvonta"),
+                        style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                        maxLines = 1,
+                    )
+                }
+            } else {
+                PanelPrimaryButton(
+                    label = lang.t("Start Live Watch", "Käynnistä Live-vahti"),
+                    enabled = canStart,
+                    onClick = {
+                        controller.desktopStartLiveWatch(
+                            objective = objective.trim(),
+                            referencePath = referencePath.trim(),
+                            backend = backend,
+                            geminiModel = geminiModel.trim(),
+                            ollamaModel = ollamaModel.trim(),
+                            intervalSec = intervalSec,
+                            cooldownSec = cooldownSec,
+                            monitor = monitor,
+                            minConfidence = minConfidence,
+                            smartSkip = smartSkip,
+                        )
+                    },
+                    modifier = Modifier.weight(1f).testTag("live_watch_start_button"),
+                )
+            }
+
+            PanelSmallButton(
+                label = if (w.testing) lang.t("Checking…", "Tarkistaa…") else lang.t("Test Now", "Testaa nyt"),
+                enabled = canStart && !w.testing,
+                onClick = {
+                    controller.desktopTestLiveWatch(
+                        objective = objective.trim(),
+                        referencePath = referencePath.trim(),
+                        backend = backend,
+                        geminiModel = geminiModel.trim(),
+                        ollamaModel = ollamaModel.trim(),
+                        monitor = monitor,
+                        minConfidence = minConfidence,
+                    )
+                },
+                modifier = Modifier.testTag("live_watch_test_button"),
+            )
+        }
+
+        // Live stats strip
+        if (w.checksCount > 0 || w.skippedCount > 0 || w.hitsCount > 0) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(Color(0xFF11151E))
+                    .border(1.dp, Color(0xFF262D3E), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 7.dp),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = lang.t(
+                        "Checks: ${w.checksCount} · Skipped: ${w.skippedCount} · Hits: ${w.hitsCount}",
+                        "Tarkistukset: ${w.checksCount} · Ohitetut: ${w.skippedCount} · Osumat: ${w.hitsCount}",
+                    ),
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                if (w.lastLatencyMs > 0) {
+                    Text(
+                        text = "${w.lastLatencyMs} ms",
+                        style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                }
+            }
+        }
+
+        // Last verdict or error
+        if (w.lastError.isNotBlank()) {
+            Text(
+                text = w.lastError,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        } else if (w.lastCheckAt.isNotBlank()) {
+            val wherePart = w.lastLocation.takeIf { it.isNotBlank() }?.let { " — $it" }.orEmpty()
+            val verdictLabel = if (w.lastFound) {
+                lang.t("Found (${w.lastConfidence}%)$wherePart", "Löytyi (${w.lastConfidence}%)$wherePart")
+            } else {
+                lang.t("Not visible (${w.lastConfidence}%)", "Ei näkyvissä (${w.lastConfidence}%)")
+            }
+            Text(
+                text = "${w.lastCheckAt} · $verdictLabel" +
+                    (w.lastSummary.takeIf { it.isNotBlank() }?.let { " · $it" }.orEmpty()),
+                style = MaterialTheme.typography.bodySmall,
+                color = if (w.lastFound) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+
+    // ---- TARGET OBJECTIVE + REFERENCE IMAGE ----
+    PanelSectionLabel(lang.t("TARGET OBJECTIVE", "KOHDE"))
+    PanelCard {
+        OutlinedTextField(
+            value = objective,
+            onValueChange = { objective = it },
+            label = { Text(lang.t("What should Orbi spot?", "Mitä Orbin pitää havaita?")) },
+            placeholder = {
+                Text(
+                    lang.t(
+                        "e.g. Orange electrical box with yellow lightning triangle",
+                        "esim. Oranssi sähkökaappi keltaisella salamakolmiolla",
+                    )
+                )
+            },
+            singleLine = false,
+            maxLines = 3,
+            colors = panelTextFieldColors(),
+            modifier = Modifier.fillMaxWidth().testTag("live_watch_objective_field"),
+        )
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            if (refThumb != null) {
+                Image(
+                    bitmap = refThumb!!,
+                    contentDescription = lang.t("Reference target image", "Mallikuva kohteesta"),
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(RoundedCornerShape(10.dp))
+                        .border(1.dp, Color(0x88B8FF00), RoundedCornerShape(10.dp)),
+                )
+            }
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                Text(
+                    text = if (referencePath.isNotBlank()) {
+                        referencePath.substringAfterLast('\\').substringAfterLast('/')
+                    } else {
+                        lang.t("No reference image (optional, recommended for 3D objects)", "Ei mallikuvaa (valinnainen, suositeltu 3D-kohteille)")
+                    },
+                    style = MaterialTheme.typography.bodySmall,
+                    color = if (referencePath.isNotBlank()) MaterialTheme.colorScheme.onSurface else MaterialTheme.colorScheme.onSurfaceVariant,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    PanelSmallButton(
+                        label = if (referencePath.isNotBlank()) {
+                            lang.t("Change Image", "Vaihda kuva")
+                        } else {
+                            lang.t("Pick Reference Image", "Valitse mallikuva")
+                        },
+                        onClick = { picker.pickPhotos() },
+                        modifier = Modifier.testTag("live_watch_pick_image_button"),
+                    )
+                    if (referencePath.isNotBlank()) {
+                        PanelSmallButton(
+                            label = lang.t("Clear", "Poista"),
+                            onClick = { referencePath = "" },
+                        )
+                    }
+                }
+            }
+        }
+    }
+
+    // ---- VISION ENGINE (GEMINI VS LOCAL OLLAMA) ----
+    PanelSectionLabel(lang.t("VISION ENGINE", "NÄKÖMOOTTORI"))
+    PanelCard {
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            val isGemini = backend == "gemini"
+            if (isGemini) {
+                PanelPrimaryButton(
+                    label = "Gemini Vision",
+                    onClick = { backend = "gemini" },
+                    modifier = Modifier.weight(1f),
+                )
+                PanelSmallButton(
+                    label = "Local Ollama",
+                    onClick = { backend = "ollama" },
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                PanelSmallButton(
+                    label = "Gemini Vision",
+                    onClick = { backend = "gemini" },
+                    modifier = Modifier.weight(1f),
+                )
+                PanelPrimaryButton(
+                    label = "Local Ollama",
+                    onClick = { backend = "ollama" },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
+        if (backend == "gemini") {
+            Text(
+                text = if (w.geminiReady) {
+                    lang.t(
+                        "✓ Gemini API key ready — best accuracy for 3D angles & distance.",
+                        "✓ Gemini API-avain valmis — paras tarkkuus 3D-kulmille ja etäisyyksille.",
+                    )
+                } else {
+                    lang.t(
+                        "✗ No Gemini API key saved yet. Add a free key in Settings → AI, or switch to Local Ollama.",
+                        "✗ Gemini API-avainta ei ole tallennettu. Lisää ilmainen avain Asetukset → AI tai vaihda Local Ollamaan.",
+                    )
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (w.geminiReady) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+            )
+
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for (m in w.geminiModels) {
+                    val sel = geminiModel == m
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(if (sel) Color(0xFF1D2808) else Color(0xFF1E2433))
+                            .border(
+                                1.dp,
+                                if (sel) Color(0x8CB8FF00) else Color(0xFF333C50),
+                                RoundedCornerShape(9.dp),
+                            )
+                            .clickable { geminiModel = m }
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = m,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                            ),
+                            color = if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+        } else {
+            Text(
+                text = if (w.ollamaRunning) {
+                    lang.t(
+                        "✓ Ollama running on PC (100% free & unlimited). Pick a vision model like gemma3:4b or qwen2.5vl:3b.",
+                        "✓ Ollama käynnissä PC:llä (100% ilmainen ja rajaton). Valitse näkömalli kuten gemma3:4b tai qwen2.5vl:3b.",
+                    )
+                } else {
+                    lang.t(
+                        "✗ Ollama is not running. Start Ollama (or install in Settings → AI) and pull gemma3:4b.",
+                        "✗ Ollama ei ole käynnissä. Käynnistä Ollama (tai asenna Asetukset → AI) ja lataa gemma3:4b.",
+                    )
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = if (w.ollamaRunning) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.error,
+            )
+
+            val suggestedOllama = remember(w.ollamaModels) {
+                val base = linkedSetOf<String>()
+                base.addAll(w.ollamaModels)
+                base.add("gemma3:4b")
+                base.add("qwen2.5vl:3b")
+                base.toList()
+            }
+            FlowRow(
+                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                verticalArrangement = Arrangement.spacedBy(6.dp),
+            ) {
+                for (m in suggestedOllama) {
+                    val sel = ollamaModel == m
+                    val installed = w.ollamaModels.any { it.equals(m, ignoreCase = true) }
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(9.dp))
+                            .background(if (sel) Color(0xFF1D2808) else Color(0xFF1E2433))
+                            .border(
+                                1.dp,
+                                if (sel) Color(0x8CB8FF00) else Color(0xFF333C50),
+                                RoundedCornerShape(9.dp),
+                            )
+                            .clickable { ollamaModel = m }
+                            .padding(horizontal = 9.dp, vertical = 5.dp),
+                    ) {
+                        Text(
+                            text = if (installed) "$m ✓" else m,
+                            style = MaterialTheme.typography.labelSmall.copy(
+                                fontFamily = JetBrainsMonoFontFamily,
+                                fontWeight = if (sel) FontWeight.Bold else FontWeight.Medium,
+                            ),
+                            color = if (sel) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.onSurfaceVariant,
+                        )
+                    }
+                }
+            }
+
+            OutlinedTextField(
+                value = ollamaModel,
+                onValueChange = { ollamaModel = it },
+                label = { Text(lang.t("Ollama vision model", "Ollama-näkömalli")) },
+                singleLine = true,
+                colors = panelTextFieldColors(),
+                modifier = Modifier.fillMaxWidth(),
+            )
+        }
+    }
+
+    // ---- DETECTION TIMING & DISPLAY ----
+    PanelSectionLabel(lang.t("DETECTION & HUD", "TUNNISTUS JA HUD"))
+    PanelCard {
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(
+                    text = lang.t("Check every", "Tarkistusväli"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "${intervalSec.roundToInt()} s",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            Slider(
+                value = intervalSec.coerceIn(1f, 15f),
+                onValueChange = { intervalSec = it.roundToInt().toFloat() },
+                valueRange = 1f..15f,
+                steps = 13,
+                colors = SliderDefaults.colors(
+                    thumbColor = MaterialTheme.colorScheme.primary,
+                    activeTrackColor = MaterialTheme.colorScheme.primary,
+                ),
+            )
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(
+                    text = lang.t("Alert cooldown", "Ilmoitusten viive"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "${cooldownSec.roundToInt()} s",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            Slider(
+                value = cooldownSec.coerceIn(2f, 30f),
+                onValueChange = { cooldownSec = it.roundToInt().toFloat() },
+                valueRange = 2f..30f,
+                colors = SliderDefaults.colors(
+                    thumbColor = MaterialTheme.colorScheme.primary,
+                    activeTrackColor = MaterialTheme.colorScheme.primary,
+                ),
+            )
+        }
+
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(
+                    text = lang.t("Minimum confidence", "Vähimmäisvarmuus"),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurface,
+                )
+                Text(
+                    text = "$minConfidence%",
+                    style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily, fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.primary,
+                )
+            }
+            Slider(
+                value = minConfidence.toFloat().coerceIn(40f, 95f),
+                onValueChange = { minConfidence = it.roundToInt() },
+                valueRange = 40f..95f,
+                colors = SliderDefaults.colors(
+                    thumbColor = MaterialTheme.colorScheme.primary,
+                    activeTrackColor = MaterialTheme.colorScheme.primary,
+                ),
+            )
+        }
+
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (monitor == "main") {
+                PanelPrimaryButton(
+                    label = lang.t("Main Monitor", "Päänäyttö"),
+                    onClick = { monitor = "main" },
+                    modifier = Modifier.weight(1f),
+                )
+                PanelSmallButton(
+                    label = lang.t("All Monitors", "Kaikki näytöt"),
+                    onClick = { monitor = "all" },
+                    modifier = Modifier.weight(1f),
+                )
+            } else {
+                PanelSmallButton(
+                    label = lang.t("Main Monitor", "Päänäyttö"),
+                    onClick = { monitor = "main" },
+                    modifier = Modifier.weight(1f),
+                )
+                PanelPrimaryButton(
+                    label = lang.t("All Monitors", "Kaikki näytöt"),
+                    onClick = { monitor = "all" },
+                    modifier = Modifier.weight(1f),
+                )
+            }
+        }
+
+        SettingsToggleRow(
+            label = lang.t("Skip unchanged screen", "Ohita muuttumaton ruutu"),
+            hint = lang.t(
+                "Saves API quota when paused or standing still.",
+                "Säästää API-kiintiötä kun peli on tauolla tai paikallaan.",
+            ),
+            checked = smartSkip,
+            testTag = "live_watch_smart_skip",
+            onCheckedChange = { smartSkip = it },
+        )
+
+        Text(
+            text = lang.t(
+                "Tip: Use Borderless Windowed mode in games so the small HUD popup appears on top without alt-tabbing.",
+                "Vinkki: Käytä peleissä Borderless Windowed -tilaa, jotta pieni HUD-ilmoitus näkyy pelin päällä ilman alt-tabia.",
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = OrbiThemeTokens.extended.textTertiary,
+        )
     }
 }
 

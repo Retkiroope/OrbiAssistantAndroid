@@ -207,6 +207,16 @@ fun main(args: Array<String>) {
                 },
             )
         }
+
+        val liveWatchAlert = uiState.desktop.liveWatch.activeAlert
+        if (liveWatchAlert != null) {
+            LiveWatchAlertWindow(
+                alert = liveWatchAlert,
+                lang = uiState.lang,
+                icon = appIcon,
+                onDismiss = controller::desktopDismissLiveWatchAlert,
+            )
+        }
     }
 }
 
