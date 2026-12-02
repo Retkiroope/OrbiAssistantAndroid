@@ -127,10 +127,6 @@ fun OrbiApp(
                         sideTab = DesktopPanelTab.REMOTE
                         sideOpen = true
                     }
-                    "watch" -> {
-                        sideTab = DesktopPanelTab.WATCH
-                        sideOpen = true
-                    }
                     "close_panel", "chat" -> {
                         sideOpen = false
                     }

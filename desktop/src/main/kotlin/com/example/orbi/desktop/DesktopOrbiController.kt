@@ -6,8 +6,6 @@ import com.example.orbi.DesktopHomeLight
 import com.example.orbi.DesktopHomeState
 import com.example.orbi.DesktopHostState
 import com.example.orbi.DesktopKeyInfo
-import com.example.orbi.DesktopLiveWatchAlert
-import com.example.orbi.DesktopLiveWatchState
 import com.example.orbi.DesktopLocalAiModelOption
 import com.example.orbi.DesktopLocalAiState
 import com.example.orbi.DesktopPendingConfirm
@@ -550,15 +548,6 @@ class DesktopOrbiController(
                 applyBridgeLocalAiStatus(st)
             }
 
-            "live_watch" -> {
-                val st = obj.optJSONObject("watch") ?: obj
-                applyBridgeLiveWatchStatus(st)
-            }
-
-            "live_watch_alert" -> {
-                handleLiveWatchAlert(obj)
-            }
-
             "popup", "ui_action" -> {
                 val act = obj.optString("action", obj.optString("what", "")).trim().lowercase()
                 when {
@@ -588,13 +577,12 @@ class DesktopOrbiController(
                     }
                     act in setOf(
                         "settings", "settings_ai", "settings_voice", "settings_quick",
-                        "chats", "usage", "steps", "home", "remote", "watch", "close_panel",
+                        "chats", "usage", "steps", "home", "remote", "close_panel",
                     ) -> {
                         if (act.startsWith("settings")) refreshPlatformStatus()
                         if (act == "chats") refreshChats()
                         if (act == "usage") desktopRefreshUsage()
                         if (act == "home") desktopRefreshHome()
-                        if (act == "watch") desktopRefreshLiveWatch(probe = true)
                         _uiState.update {
                             it.copy(
                                 desktop = it.desktop.copy(
@@ -653,7 +641,6 @@ class DesktopOrbiController(
         } else _uiState.value.rankedQuickCommands
 
         obj.optJSONObject("remote")?.let(::applyBridgeRemoteStatus)
-        obj.optJSONObject("liveWatch")?.let(::applyBridgeLiveWatchStatus)
 
         val snapConfirm = obj.optJSONObject("confirm")?.let { cObj ->
             val cid = cObj.optString("id", "")
@@ -2504,222 +2491,7 @@ class DesktopOrbiController(
         desktopSetHostSetting("remove_app", name)
     }
 
-    private var liveWatchAlertDismissJob: Job? = null
-
-    private fun applyBridgeLiveWatchStatus(raw: JSONObject) {
-        val obj = raw.optJSONObject("watch") ?: raw
-        val ollamaModels = buildList {
-            val arr = obj.optJSONArray("ollamaModels")
-            if (arr != null) {
-                for (i in 0 until arr.length()) {
-                    val m = arr.optString(i, "").trim()
-                    if (m.isNotBlank()) add(m)
-                }
-            }
-        }
-        val geminiModels = buildList {
-            val arr = obj.optJSONArray("geminiModels")
-            if (arr != null) {
-                for (i in 0 until arr.length()) {
-                    val m = arr.optString(i, "").trim()
-                    if (m.isNotBlank()) add(m)
-                }
-            }
-        }
-        _uiState.update { prev ->
-            val cur = prev.desktop.liveWatch
-            prev.copy(
-                desktop = prev.desktop.copy(
-                    liveWatch = cur.copy(
-                        running = obj.optBoolean("running", cur.running),
-                        testing = false,
-                        objective = if (obj.has("objective")) obj.optString("objective", "") else cur.objective,
-                        referencePath = if (obj.has("referencePath")) obj.optString("referencePath", "") else cur.referencePath,
-                        hasReference = obj.optBoolean("hasReference", cur.hasReference),
-                        backend = obj.optString("backend", cur.backend).ifBlank { cur.backend },
-                        geminiModel = obj.optString("geminiModel", cur.geminiModel).ifBlank { cur.geminiModel },
-                        ollamaModel = obj.optString("ollamaModel", cur.ollamaModel).ifBlank { cur.ollamaModel },
-                        intervalSec = obj.optDouble("intervalSec", cur.intervalSec.toDouble()).toFloat(),
-                        cooldownSec = obj.optDouble("cooldownSec", cur.cooldownSec.toDouble()).toFloat(),
-                        monitor = obj.optString("monitor", cur.monitor).ifBlank { cur.monitor },
-                        minConfidence = obj.optInt("minConfidence", cur.minConfidence),
-                        smartSkip = obj.optBoolean("smartSkip", cur.smartSkip),
-                        checksCount = obj.optInt("checksCount", cur.checksCount),
-                        skippedCount = obj.optInt("skippedCount", cur.skippedCount),
-                        hitsCount = obj.optInt("hitsCount", cur.hitsCount),
-                        lastCheckAt = obj.optString("lastCheckAt", cur.lastCheckAt),
-                        lastLatencyMs = obj.optInt("lastLatencyMs", cur.lastLatencyMs),
-                        lastFound = obj.optBoolean("lastFound", cur.lastFound),
-                        lastConfidence = obj.optInt("lastConfidence", cur.lastConfidence),
-                        lastLocation = obj.optString("lastLocation", cur.lastLocation),
-                        lastSummary = obj.optString("lastSummary", cur.lastSummary),
-                        lastError = obj.optString("lastError", ""),
-                        lastHitAt = obj.optString("lastHitAt", cur.lastHitAt),
-                        geminiReady = obj.optBoolean("geminiReady", cur.geminiReady),
-                        ollamaRunning = if (obj.has("ollamaRunning")) obj.optBoolean("ollamaRunning", false) else cur.ollamaRunning,
-                        ollamaModels = if (obj.has("ollamaModels")) ollamaModels else cur.ollamaModels,
-                        geminiModels = if (geminiModels.isNotEmpty()) geminiModels else cur.geminiModels,
-                    )
-                )
-            )
-        }
-    }
-
-    private fun handleLiveWatchAlert(obj: JSONObject) {
-        val alert = DesktopLiveWatchAlert(
-            nonce = obj.optInt("nonce", (_uiState.value.desktop.liveWatch.activeAlert?.nonce ?: 0) + 1),
-            objective = obj.optString("objective", "Target").ifBlank { "Target" },
-            where = obj.optString("where", "").trim(),
-            note = obj.optString("note", "").trim(),
-            confidence = obj.optInt("confidence", 0),
-            ts = obj.optString("ts", ""),
-            triggeredAtMs = System.currentTimeMillis(),
-        )
-        _uiState.update { prev ->
-            prev.copy(
-                desktop = prev.desktop.copy(
-                    liveWatch = prev.desktop.liveWatch.copy(activeAlert = alert)
-                )
-            )
-        }
-        liveWatchAlertDismissJob?.cancel()
-        liveWatchAlertDismissJob = scope.launch {
-            delay(6500L)
-            _uiState.update { prev ->
-                val cur = prev.desktop.liveWatch.activeAlert
-                if (cur != null && cur.nonce == alert.nonce) {
-                    prev.copy(desktop = prev.desktop.copy(liveWatch = prev.desktop.liveWatch.copy(activeAlert = null)))
-                } else prev
-            }
-        }
-    }
-
-    override fun desktopRefreshLiveWatch(probe: Boolean) {
-        scope.launch(Dispatchers.IO) {
-            if (!ensureBridgeAlive()) return@launch
-            runCatching { bridge.fetchLiveWatchStatus(probe) }.getOrNull()?.let(::applyBridgeLiveWatchStatus)
-        }
-    }
-
-    override fun desktopStartLiveWatch(
-        objective: String,
-        referencePath: String,
-        backend: String,
-        geminiModel: String,
-        ollamaModel: String,
-        intervalSec: Float,
-        cooldownSec: Float,
-        monitor: String,
-        minConfidence: Int,
-        smartSkip: Boolean,
-    ) {
-        val payload = JSONObject()
-            .put("objective", objective)
-            .put("referencePath", referencePath)
-            .put("backend", backend)
-            .put("geminiModel", geminiModel)
-            .put("ollamaModel", ollamaModel)
-            .put("intervalSec", intervalSec.toDouble())
-            .put("cooldownSec", cooldownSec.toDouble())
-            .put("monitor", monitor)
-            .put("minConfidence", minConfidence)
-            .put("smartSkip", smartSkip)
-        scope.launch(Dispatchers.IO) {
-            if (!ensureBridgeAlive()) return@launch
-            runCatching { bridge.startLiveWatch(payload) }.getOrNull()?.let(::applyBridgeLiveWatchStatus)
-        }
-    }
-
-    override fun desktopStopLiveWatch() {
-        scope.launch(Dispatchers.IO) {
-            if (!ensureBridgeAlive()) return@launch
-            runCatching { bridge.stopLiveWatch() }.getOrNull()?.let(::applyBridgeLiveWatchStatus)
-        }
-    }
-
-    override fun desktopUpdateLiveWatch(
-        objective: String,
-        referencePath: String,
-        backend: String,
-        geminiModel: String,
-        ollamaModel: String,
-        intervalSec: Float,
-        cooldownSec: Float,
-        monitor: String,
-        minConfidence: Int,
-        smartSkip: Boolean,
-    ) {
-        val payload = JSONObject()
-            .put("objective", objective)
-            .put("referencePath", referencePath)
-            .put("backend", backend)
-            .put("geminiModel", geminiModel)
-            .put("ollamaModel", ollamaModel)
-            .put("intervalSec", intervalSec.toDouble())
-            .put("cooldownSec", cooldownSec.toDouble())
-            .put("monitor", monitor)
-            .put("minConfidence", minConfidence)
-            .put("smartSkip", smartSkip)
-        scope.launch(Dispatchers.IO) {
-            if (!ensureBridgeAlive()) return@launch
-            runCatching { bridge.updateLiveWatch(payload) }.getOrNull()?.let(::applyBridgeLiveWatchStatus)
-        }
-    }
-
-    override fun desktopTestLiveWatch(
-        objective: String,
-        referencePath: String,
-        backend: String,
-        geminiModel: String,
-        ollamaModel: String,
-        monitor: String,
-        minConfidence: Int,
-    ) {
-        _uiState.update { prev ->
-            prev.copy(desktop = prev.desktop.copy(liveWatch = prev.desktop.liveWatch.copy(testing = true, lastError = "")))
-        }
-        val payload = JSONObject()
-            .put("objective", objective)
-            .put("referencePath", referencePath)
-            .put("backend", backend)
-            .put("geminiModel", geminiModel)
-            .put("ollamaModel", ollamaModel)
-            .put("monitor", monitor)
-            .put("minConfidence", minConfidence)
-        scope.launch(Dispatchers.IO) {
-            if (!ensureBridgeAlive()) {
-                _uiState.update { prev ->
-                    prev.copy(desktop = prev.desktop.copy(liveWatch = prev.desktop.liveWatch.copy(testing = false)))
-                }
-                return@launch
-            }
-            val res = runCatching { bridge.testLiveWatch(payload) }.getOrNull()
-            if (res != null) {
-                applyBridgeLiveWatchStatus(res)
-            } else {
-                _uiState.update { prev ->
-                    prev.copy(
-                        desktop = prev.desktop.copy(
-                            liveWatch = prev.desktop.liveWatch.copy(
-                                testing = false,
-                                lastError = "Live Watch test failed",
-                            )
-                        )
-                    )
-                }
-            }
-        }
-    }
-
-    override fun desktopDismissLiveWatchAlert() {
-        liveWatchAlertDismissJob?.cancel()
-        _uiState.update { prev ->
-            prev.copy(desktop = prev.desktop.copy(liveWatch = prev.desktop.liveWatch.copy(activeAlert = null)))
-        }
-    }
-
     fun shutdown() {
-        liveWatchAlertDismissJob?.cancel()
         runCatching { pcRemoteManager.disconnect() }
         runCatching { bridge.shutdown() }
         scope.cancel()

@@ -358,21 +358,6 @@ class DesktopPythonBridge(
     fun openExternalUrl(url: String): JSONObject =
         post("/desktop/open_url", JSONObject().put("url", url))
 
-    fun fetchLiveWatchStatus(probe: Boolean = true): JSONObject =
-        get("/desktop/live_watch_status?probe=${if (probe) "1" else "0"}")
-
-    fun startLiveWatch(payload: JSONObject): JSONObject =
-        post("/desktop/live_watch_start", payload)
-
-    fun stopLiveWatch(): JSONObject =
-        post("/desktop/live_watch_stop", JSONObject())
-
-    fun updateLiveWatch(payload: JSONObject): JSONObject =
-        post("/desktop/live_watch_update", payload)
-
-    fun testLiveWatch(payload: JSONObject): JSONObject =
-        post("/desktop/live_watch_test", payload)
-
     fun shutdown() {
         if (!shuttingDown.compareAndSet(false, true)) return
         activeSseCall.getAndSet(null)?.cancel()

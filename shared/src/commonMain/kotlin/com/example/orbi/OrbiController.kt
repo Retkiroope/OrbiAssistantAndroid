@@ -118,40 +118,4 @@ interface OrbiController {
     fun desktopPairHomeGateway(ip: String, code: String) {}
     fun desktopAddCustomApp(name: String, target: String) {}
     fun desktopRemoveCustomApp(name: String) {}
-    fun desktopRefreshLiveWatch(probe: Boolean = true) {}
-    fun desktopStartLiveWatch(
-        objective: String,
-        referencePath: String,
-        backend: String,
-        geminiModel: String,
-        ollamaModel: String,
-        intervalSec: Float,
-        cooldownSec: Float,
-        monitor: String,
-        minConfidence: Int,
-        smartSkip: Boolean,
-    ) {}
-    fun desktopStopLiveWatch() {}
-    fun desktopUpdateLiveWatch(
-        objective: String,
-        referencePath: String,
-        backend: String,
-        geminiModel: String,
-        ollamaModel: String,
-        intervalSec: Float,
-        cooldownSec: Float,
-        monitor: String,
-        minConfidence: Int,
-        smartSkip: Boolean,
-    ) {}
-    fun desktopTestLiveWatch(
-        objective: String,
-        referencePath: String,
-        backend: String,
-        geminiModel: String,
-        ollamaModel: String,
-        monitor: String,
-        minConfidence: Int,
-    ) {}
-    fun desktopDismissLiveWatchAlert() {}
 }
