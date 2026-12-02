@@ -16,8 +16,8 @@ android {
     applicationId = "app.orbiassistant.orbi"
     minSdk = 24
     targetSdk = 36
-    versionCode = 26
-    versionName = "2.0.8"
+    versionCode = 27
+    versionName = "2.0.9"
 
     testInstrumentationRunner = "androidx.test.runner.AndroidJUnitRunner"
   }

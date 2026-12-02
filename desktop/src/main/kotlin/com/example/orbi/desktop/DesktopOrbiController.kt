@@ -1,6 +1,7 @@
 package com.example.orbi.desktop
 
 import com.example.orbi.ActiveTimer
+import com.example.orbi.DesktopCustomModel
 import com.example.orbi.DesktopHomeGroup
 import com.example.orbi.DesktopHomeLight
 import com.example.orbi.DesktopHomeState
@@ -8,6 +9,7 @@ import com.example.orbi.DesktopHostState
 import com.example.orbi.DesktopKeyInfo
 import com.example.orbi.DesktopLocalAiModelOption
 import com.example.orbi.DesktopLocalAiState
+import com.example.orbi.DesktopModelSearchItem
 import com.example.orbi.DesktopPendingConfirm
 import com.example.orbi.DesktopPlanWindow
 import com.example.orbi.DesktopProviderModelStat
@@ -641,6 +643,7 @@ class DesktopOrbiController(
         } else _uiState.value.rankedQuickCommands
 
         obj.optJSONObject("remote")?.let(::applyBridgeRemoteStatus)
+        obj.optJSONObject("customModels")?.let(::applyBridgeCustomModels)
 
         val snapConfirm = obj.optJSONObject("confirm")?.let { cObj ->
             val cid = cObj.optString("id", "")
@@ -1267,6 +1270,27 @@ class DesktopOrbiController(
     override fun fetchLiveProviderModels(provider: Provider) {
         if (provider == Provider.GEMINI) {
             testGeminiKeyAndFetchModels()
+            return
+        }
+        if (provider == Provider.CLAUDE) {
+            val lang = _uiState.value.lang
+            _uiState.update { it.copy(providerModelsBusy = true, providerModelsMessage = null) }
+            scope.launch {
+                val res = withContext(Dispatchers.IO) {
+                    ClaudeBrain.fetchLiveModels(
+                        prefs.getKey(Provider.CLAUDE, 1),
+                        lang,
+                    )
+                }
+                _uiState.update {
+                    it.copy(
+                        providerModelsBusy = false,
+                        providerModelsOk = res.ok,
+                        providerModelsMessage = res.message,
+                        discoveredClaudeModels = if (res.ok) res.modelIds else it.discoveredClaudeModels,
+                    )
+                }
+            }
             return
         }
         if (provider == Provider.OPENROUTER) {
@@ -2489,6 +2513,167 @@ class DesktopOrbiController(
     override fun desktopRemoveCustomApp(name: String) {
         if (!bridge.isRunning) return
         desktopSetHostSetting("remove_app", name)
+    }
+
+    private fun parseCustomModelsMap(mapObj: JSONObject?): List<DesktopCustomModel> {
+        if (mapObj == null) return emptyList()
+        val out = mutableListOf<DesktopCustomModel>()
+        val iter = mapObj.keys()
+        while (iter.hasNext()) {
+            val mode = iter.next()
+            val arr = mapObj.optJSONArray(mode) ?: continue
+            for (i in 0 until arr.length()) {
+                val item = arr.optJSONObject(i) ?: continue
+                val id = item.optString("id", "").trim()
+                if (id.isEmpty()) continue
+                out += DesktopCustomModel(
+                    mode = mode,
+                    id = id,
+                    name = item.optString("name", id).ifBlank { id },
+                    desc = item.optString("desc", ""),
+                )
+            }
+        }
+        return out
+    }
+
+    private fun applyBridgeCustomModels(mapObj: JSONObject) {
+        val list = parseCustomModelsMap(mapObj)
+        val customSet = list.map { "${it.mode.lowercase()}|${it.id.lowercase()}" }.toSet()
+        _uiState.update { prev ->
+            val cat = prev.desktop.modelCatalog
+            val provLow = cat.provider.lowercase()
+            val refreshedResults = cat.results.map { item ->
+                val isCust = "$provLow|${item.id.lowercase()}" in customSet
+                item.copy(
+                    isCustom = isCust,
+                    alreadyInOrbi = if (isCust) true else (item.alreadyInOrbi && !item.isCustom),
+                )
+            }
+            prev.copy(
+                desktop = prev.desktop.copy(
+                    modelCatalog = cat.copy(
+                        customModels = list,
+                        results = refreshedResults,
+                    )
+                )
+            )
+        }
+    }
+
+    override fun desktopRefreshCustomModels() {
+        scope.launch(Dispatchers.IO) {
+            if (!ensureBridgeAlive()) return@launch
+            val res = runCatching { bridge.fetchCustomModels() }.getOrNull() ?: return@launch
+            res.optJSONObject("customModels")?.let(::applyBridgeCustomModels)
+        }
+    }
+
+    override fun desktopSearchModels(provider: String, query: String, freeOnly: Boolean, refresh: Boolean) {
+        _uiState.update { prev ->
+            prev.copy(
+                desktop = prev.desktop.copy(
+                    modelCatalog = prev.desktop.modelCatalog.copy(
+                        provider = provider,
+                        query = query,
+                        freeOnly = freeOnly,
+                        busy = true,
+                        error = "",
+                    )
+                )
+            )
+        }
+        scope.launch(Dispatchers.IO) {
+            if (!ensureBridgeAlive()) {
+                _uiState.update { prev ->
+                    prev.copy(
+                        desktop = prev.desktop.copy(
+                            modelCatalog = prev.desktop.modelCatalog.copy(
+                                busy = false,
+                                error = "Desktop Python bridge is not connected.",
+                            )
+                        )
+                    )
+                }
+                return@launch
+            }
+            val res = runCatching { bridge.searchModels(provider, query, freeOnly, refresh) }.getOrNull()
+            if (res == null) {
+                _uiState.update { prev ->
+                    prev.copy(
+                        desktop = prev.desktop.copy(
+                            modelCatalog = prev.desktop.modelCatalog.copy(
+                                busy = false,
+                                error = "Search request failed.",
+                            )
+                        )
+                    )
+                }
+                return@launch
+            }
+            val ok = res.optBoolean("ok", false)
+            val err = res.optString("error", "")
+            val total = res.optInt("total", 0)
+            val arr = res.optJSONArray("models")
+            val parsed = buildList {
+                if (arr != null) {
+                    for (i in 0 until arr.length()) {
+                        val m = arr.optJSONObject(i) ?: continue
+                        val id = m.optString("id", "").trim()
+                        if (id.isEmpty()) continue
+                        add(
+                            DesktopModelSearchItem(
+                                id = id,
+                                name = m.optString("name", id).ifBlank { id },
+                                desc = m.optString("desc", ""),
+                                isFree = m.optBoolean("isFree", false),
+                                contextLength = m.optInt("contextLength", 0),
+                                alreadyInOrbi = m.optBoolean("alreadyInOrbi", false),
+                                isCustom = m.optBoolean("isCustom", false),
+                                installed = m.optBoolean("installed", false),
+                            )
+                        )
+                    }
+                }
+            }
+            _uiState.update { prev ->
+                prev.copy(
+                    desktop = prev.desktop.copy(
+                        modelCatalog = prev.desktop.modelCatalog.copy(
+                            provider = provider,
+                            query = query,
+                            freeOnly = freeOnly,
+                            busy = false,
+                            error = if (ok) "" else err.ifBlank { "Search failed" },
+                            total = total,
+                            results = if (ok) parsed else prev.desktop.modelCatalog.results,
+                        )
+                    )
+                )
+            }
+        }
+    }
+
+    override fun desktopAddCustomModel(mode: String, id: String, name: String, desc: String) {
+        val cleanId = id.trim()
+        if (cleanId.isEmpty()) return
+        scope.launch(Dispatchers.IO) {
+            if (!ensureBridgeAlive()) return@launch
+            val res = runCatching { bridge.addCustomModel(mode, cleanId, name, desc) }.getOrNull() ?: return@launch
+            res.optJSONObject("customModels")?.let(::applyBridgeCustomModels)
+            runCatching { bridge.fetchState() }.getOrNull()?.let(::applyBridgeSnapshot)
+        }
+    }
+
+    override fun desktopRemoveCustomModel(mode: String, id: String) {
+        val cleanId = id.trim()
+        if (cleanId.isEmpty()) return
+        scope.launch(Dispatchers.IO) {
+            if (!ensureBridgeAlive()) return@launch
+            val res = runCatching { bridge.removeCustomModel(mode, cleanId) }.getOrNull() ?: return@launch
+            res.optJSONObject("customModels")?.let(::applyBridgeCustomModels)
+            runCatching { bridge.fetchState() }.getOrNull()?.let(::applyBridgeSnapshot)
+        }
     }
 
     fun shutdown() {

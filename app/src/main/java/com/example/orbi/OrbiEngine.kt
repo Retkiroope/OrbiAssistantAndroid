@@ -599,6 +599,34 @@ class OrbiEngine(private val app: Application) : VoiceListener.Callback {
             testGeminiKeyAndFetchModels()
             return
         }
+        if (provider == Provider.CLAUDE) {
+            val lang = _uiState.value.lang
+            val apiKey = keys.get(provider, 1)
+            _uiState.update {
+                it.copy(
+                    providerModelsBusy = true,
+                    providerModelsOk = null,
+                    providerModelsMessage = lang.t(
+                        "Loading live Claude models…",
+                        "Haetaan toimivia Claude-malleja…",
+                    ),
+                )
+            }
+            scope.launch {
+                val result = withContext(Dispatchers.IO) {
+                    ClaudeBrain.fetchLiveModels(apiKey, lang)
+                }
+                _uiState.update { st ->
+                    st.copy(
+                        providerModelsBusy = false,
+                        providerModelsOk = result.ok,
+                        providerModelsMessage = result.message,
+                        discoveredClaudeModels = if (result.ok) result.modelIds else st.discoveredClaudeModels,
+                    )
+                }
+            }
+            return
+        }
         if (provider != Provider.OPENROUTER) return
         val lang = _uiState.value.lang
         val apiKey = keys.get(provider, 1)

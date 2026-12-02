@@ -769,8 +769,59 @@ class ClaudeBrain(
         val RETRY_WAITS_SEC = listOf(2, 5, 10)
         val RETRYABLE_CODES = setOf(429, 500, 503, 529)
         const val API = "https://api.anthropic.com/v1/messages"
+        const val MODELS_API = "https://api.anthropic.com/v1/models?limit=100"
         const val ANTHROPIC_VERSION = "2023-06-01"
         const val VERTEX_ANTHROPIC_VERSION = "vertex-2023-10-16"
+
+        fun fetchLiveModels(
+            apiKey: String,
+            lang: Lang,
+        ): GeminiBrain.Companion.KeyTestResult {
+            val cleanKey = apiKey.trim().replace(Regex("\\s+"), "")
+            if (cleanKey.isEmpty()) {
+                return GeminiBrain.Companion.KeyTestResult(
+                    ok = false,
+                    message = lang.t("No Claude API key saved yet.", "Claude API -avainta ei ole vielä tallennettu."),
+                )
+            }
+            val headers = mapOf(
+                "x-api-key" to cleanKey,
+                "anthropic-version" to ANTHROPIC_VERSION,
+                "Accept" to "application/json",
+            )
+            return try {
+                val (code, body) = OkHttpPost.get(MODELS_API, headers)
+                val json = runCatching { JSONObject(body) }.getOrNull()
+                if (code !in 200..299 || json == null) {
+                    val err = json?.optJSONObject("error")?.optString("message")?.takeIf { it.isNotBlank() } ?: "HTTP $code"
+                    return GeminiBrain.Companion.KeyTestResult(
+                        ok = false,
+                        message = "Claude ($code): $err",
+                    )
+                }
+                val data = json.optJSONArray("data") ?: JSONArray()
+                val ids = buildList {
+                    for (i in 0 until data.length()) {
+                        val item = data.optJSONObject(i) ?: continue
+                        val id = item.optString("id").trim()
+                        if (id.isNotEmpty()) add(id)
+                    }
+                }.distinct()
+                GeminiBrain.Companion.KeyTestResult(
+                    ok = true,
+                    message = lang.t(
+                        "Found ${ids.size} live Claude models on your key.",
+                        "Löytyi ${ids.size} toimivaa Claude-mallia avaimellasi.",
+                    ),
+                    modelIds = ids,
+                )
+            } catch (e: Exception) {
+                GeminiBrain.Companion.KeyTestResult(
+                    ok = false,
+                    message = "Claude: ${e.message ?: "Network error"}",
+                )
+            }
+        }
 
         fun toolDefinitions(): JSONArray = JSONArray().apply {
             for (t in PhoneTools.ALL) {

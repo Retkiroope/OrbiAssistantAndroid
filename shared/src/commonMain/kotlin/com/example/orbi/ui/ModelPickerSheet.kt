@@ -557,22 +557,34 @@ fun ModelPickerSheet(
                 }
             }
 
-            // Live API model discovery for Gemini and OpenRouter (verified $0 free models)
+            // Live API model discovery + search for Gemini, OpenRouter ($0 free), and Claude
             val supportsLiveFetch = (selectedTab == Provider.GEMINI && providerHasKey) ||
-                selectedTab == Provider.OPENROUTER
+                selectedTab == Provider.OPENROUTER ||
+                (selectedTab == Provider.CLAUDE && providerHasKey)
 
             if (supportsLiveFetch) {
+                var liveSearchQuery by remember(selectedTab) { mutableStateOf("") }
                 val isBusy = if (selectedTab == Provider.GEMINI) state.keyTestBusy else state.providerModelsBusy
                 val fetchMsg = if (selectedTab == Provider.GEMINI) state.keyTestMessage else state.providerModelsMessage
                 val fetchOk = if (selectedTab == Provider.GEMINI) state.keyTestOk else state.providerModelsOk
-                val liveIds = when (selectedTab) {
+                val rawLiveIds = when (selectedTab) {
                     Provider.GEMINI -> state.discoveredGeminiModels.filter { id -> Models.GEMINI.none { it.id == id } }
                     Provider.OPENROUTER -> state.discoveredOpenRouterFreeModels
+                    Provider.CLAUDE -> state.discoveredClaudeModels.filter { id -> Models.CLAUDE.none { it.id == id } }
                     else -> emptyList()
                 }
+                val liveIds = remember(rawLiveIds, liveSearchQuery) {
+                    val tokens = liveSearchQuery.trim().lowercase().split(" ").filter { it.isNotBlank() }
+                    if (tokens.isEmpty()) rawLiveIds
+                    else rawLiveIds.filter { id ->
+                        val low = id.lowercase()
+                        tokens.all { low.contains(it) }
+                    }
+                }
                 val sectionLabel = when (selectedTab) {
-                    Provider.OPENROUTER -> lang.t("LIVE $0 FREE MODELS RIGHT NOW", "NYT TOIMIVAT 0 € ILMAISMALLIT")
-                    else -> lang.t("LIVE MODELS ON YOUR KEY", "AVAIMELLASI SAATAVILLA OLEVAT")
+                    Provider.OPENROUTER -> lang.t("SEARCH LIVE $0 FREE MODELS", "HAE NYT TOIMIVIA 0 € ILMAISMALLEJA")
+                    Provider.CLAUDE -> lang.t("SEARCH LIVE CLAUDE MODELS", "HAE TOIMIVIA CLAUDE-MALLEJA")
+                    else -> lang.t("SEARCH LIVE MODELS ON YOUR KEY", "HAE AVAIMELLASI SAATAVILLA OLEVIA")
                 }
 
                 Spacer(Modifier.height(2.dp))
@@ -606,6 +618,31 @@ fun ModelPickerSheet(
                     }
                 }
 
+                if (rawLiveIds.size > 4) {
+                    OutlinedTextField(
+                        value = liveSearchQuery,
+                        onValueChange = { liveSearchQuery = it },
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .testTag("live_models_search_input"),
+                        singleLine = true,
+                        placeholder = {
+                            Text(
+                                text = lang.t(
+                                    "Filter ${rawLiveIds.size} live models (e.g. hydrogen, deepseek, qwen)…",
+                                    "Suodata ${rawLiveIds.size} mallia (esim. hydrogen, deepseek, qwen)…",
+                                ),
+                                style = MaterialTheme.typography.bodySmall,
+                            )
+                        },
+                        shape = RoundedCornerShape(12.dp),
+                        colors = OutlinedTextFieldDefaults.colors(
+                            focusedBorderColor = accent,
+                            unfocusedBorderColor = MaterialTheme.colorScheme.outline,
+                        ),
+                    )
+                }
+
                 fetchMsg?.let { msg ->
                     Text(
                         text = msg,
@@ -624,7 +661,7 @@ fun ModelPickerSheet(
                         horizontalArrangement = Arrangement.spacedBy(6.dp),
                         verticalArrangement = Arrangement.spacedBy(6.dp),
                     ) {
-                        liveIds.forEach { id ->
+                        liveIds.take(40).forEach { id ->
                             val isSelected = state.settings.provider == selectedTab && state.settings.model == id
                             Box(
                                 modifier = Modifier
@@ -677,9 +714,9 @@ fun ModelPickerSheet(
                         placeholder = {
                             Text(
                                 text = when (selectedTab) {
-                                    Provider.GEMINI -> "e.g. gemini-3.8-flash"
+                                    Provider.GEMINI -> "e.g. gemini-4-hydrogen"
                                     Provider.OPENROUTER -> "e.g. openrouter/free"
-                                    else -> "e.g. claude-sonnet-5-5"
+                                    else -> "e.g. claude-fable-5-2"
                                 },
                                 style = MaterialTheme.typography.bodySmall,
                             )

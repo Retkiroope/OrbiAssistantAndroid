@@ -36,7 +36,7 @@ compose.desktop {
     nativeDistributions {
       targetFormats(TargetFormat.Exe, TargetFormat.Msi)
       packageName = "Orbi"
-      packageVersion = "2.0.8"
+      packageVersion = "2.0.9"
       vendor = "Orbi"
       description = "Orbi Assistant for Windows"
       windows {

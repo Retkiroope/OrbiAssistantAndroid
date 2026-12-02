@@ -126,12 +126,21 @@ object Models {
 
     val GEMINI: List<ModelInfo> = listOf(
         ModelInfo(
+            id = "gemini-4-hydrogen",
+            label = "Gemini 4 Hydrogen",
+            provider = Provider.GEMINI,
+            hintEn = "Newest default Gemini 4 — fast, accurate, free tier & paid.",
+            hintFi = "Uusin oletus Gemini 4 — nopea, tarkka, ilmaistaso & maksullinen.",
+            tierTag = "DEFAULT · GEN 4",
+            isFree = true,
+        ),
+        ModelInfo(
             id = "gemini-3.8-flash",
             label = "Gemini 3.8 Flash",
             provider = Provider.GEMINI,
-            hintEn = "Fast default for chat & phone tools (standard free tier).",
-            hintFi = "Nopea oletusmalli chattiin ja puhelinkomentoihin (ilmaistaso).",
-            tierTag = "DEFAULT",
+            hintEn = "Fast Flash model for chat & phone tools (free tier & paid).",
+            hintFi = "Nopea Flash-malli chattiin ja työkaluihin (ilmaistaso & maksullinen).",
+            tierTag = "FAST · FREE",
             isFree = true,
         ),
         ModelInfo(
@@ -150,15 +159,6 @@ object Models {
             hintEn = "High-limit lightweight preview (~15 RPM / 500 RPD).",
             hintFi = "Korkean kiintiön kevyt preview-malli (~15/min, 500/vrk).",
             tierTag = "HIGH LIMIT",
-            isFree = true,
-        ),
-        ModelInfo(
-            id = "gemini-4-hydrogen",
-            label = "Gemini 4 Hydrogen",
-            provider = Provider.GEMINI,
-            hintEn = "Experimental Gemini 4 general-purpose model.",
-            hintFi = "Kokeellinen Gemini 4 -yleismalli.",
-            tierTag = "GEN 4",
             isFree = true,
         ),
         ModelInfo(
@@ -207,6 +207,15 @@ object Models {
             isFree = false,
         ),
         ModelInfo(
+            id = "gemini-4-argon",
+            label = "Gemini 4 Argon",
+            provider = Provider.GEMINI,
+            hintEn = "Efficient Gemini 4 frontier reasoning model.",
+            hintFi = "Tehokas Gemini 4 -päättelymalli.",
+            tierTag = "EFFICIENT 4",
+            isFree = false,
+        ),
+        ModelInfo(
             id = "gemini-robotics-er-2-preview",
             label = "Gemini Robotics ER 2",
             provider = Provider.GEMINI,
@@ -252,9 +261,18 @@ object Models {
             id = "claude-opus-5-5",
             label = "Opus 5.5",
             provider = Provider.CLAUDE,
-            hintEn = "Smartest Claude (highest API credit cost).",
-            hintFi = "Älykkäin Claude (korkein API-krediittikulu).",
+            hintEn = "Smartest everyday Claude (high API credit cost).",
+            hintFi = "Älykkäin arki-Claude (korkea API-krediittikulu).",
             tierTag = "FLAGSHIP",
+            isFree = false,
+        ),
+        ModelInfo(
+            id = "claude-fable-5-2",
+            label = "Fable 5.2",
+            provider = Provider.CLAUDE,
+            hintEn = "Most capable Claude for hardest coding & research (highest API cost).",
+            hintFi = "Kyvykkäin Claude vaikeimpaan koodaukseen ja tutkimukseen (korkein kulu).",
+            tierTag = "ULTRA",
             isFree = false,
         ),
     )

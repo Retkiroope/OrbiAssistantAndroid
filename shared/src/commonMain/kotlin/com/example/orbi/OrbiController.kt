@@ -118,4 +118,8 @@ interface OrbiController {
     fun desktopPairHomeGateway(ip: String, code: String) {}
     fun desktopAddCustomApp(name: String, target: String) {}
     fun desktopRemoveCustomApp(name: String) {}
+    fun desktopSearchModels(provider: String, query: String = "", freeOnly: Boolean = false, refresh: Boolean = false) {}
+    fun desktopAddCustomModel(mode: String, id: String, name: String = "", desc: String = "") {}
+    fun desktopRemoveCustomModel(mode: String, id: String) {}
+    fun desktopRefreshCustomModels() {}
 }

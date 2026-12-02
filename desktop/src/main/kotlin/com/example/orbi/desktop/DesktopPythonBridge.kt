@@ -358,6 +358,38 @@ class DesktopPythonBridge(
     fun openExternalUrl(url: String): JSONObject =
         post("/desktop/open_url", JSONObject().put("url", url))
 
+    fun fetchCustomModels(): JSONObject = get("/desktop/custom_models")
+
+    fun searchModels(
+        provider: String,
+        query: String = "",
+        freeOnly: Boolean = false,
+        refresh: Boolean = false,
+    ): JSONObject = post(
+        "/desktop/models_search",
+        JSONObject()
+            .put("provider", provider)
+            .put("query", query)
+            .put("freeOnly", freeOnly)
+            .put("refresh", refresh),
+    )
+
+    fun addCustomModel(mode: String, id: String, name: String = "", desc: String = ""): JSONObject = post(
+        "/desktop/models_add",
+        JSONObject()
+            .put("mode", mode)
+            .put("id", id)
+            .put("name", name)
+            .put("desc", desc),
+    )
+
+    fun removeCustomModel(mode: String, id: String): JSONObject = post(
+        "/desktop/models_remove",
+        JSONObject()
+            .put("mode", mode)
+            .put("id", id),
+    )
+
     fun shutdown() {
         if (!shuttingDown.compareAndSet(false, true)) return
         activeSseCall.getAndSet(null)?.cancel()

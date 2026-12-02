@@ -163,6 +163,35 @@ data class DesktopPendingConfirm(
     val canAlways: Boolean = false,
 )
 
+data class DesktopModelSearchItem(
+    val id: String,
+    val name: String,
+    val desc: String = "",
+    val isFree: Boolean = false,
+    val contextLength: Int = 0,
+    val alreadyInOrbi: Boolean = false,
+    val isCustom: Boolean = false,
+    val installed: Boolean = false,
+)
+
+data class DesktopCustomModel(
+    val mode: String,
+    val id: String,
+    val name: String,
+    val desc: String = "",
+)
+
+data class DesktopModelCatalogState(
+    val provider: String = "gemini",
+    val query: String = "",
+    val freeOnly: Boolean = false,
+    val busy: Boolean = false,
+    val error: String = "",
+    val total: Int = 0,
+    val results: List<DesktopModelSearchItem> = emptyList(),
+    val customModels: List<DesktopCustomModel> = emptyList(),
+)
+
 data class DesktopHostState(
     val isDesktopApp: Boolean = false,
     val isDev: Boolean = false,
@@ -201,6 +230,7 @@ data class DesktopHostState(
     val keyFeedbackOk: Boolean? = null,
     val keyFeedbackMode: String? = null,
     val remoteHost: DesktopRemoteHostStatus = DesktopRemoteHostStatus(),
+    val modelCatalog: DesktopModelCatalogState = DesktopModelCatalogState(),
     val modes: List<PcRemoteModeOption> = emptyList(),
     val activeMode: String = "",
     val activeModelId: String = "",
@@ -232,7 +262,7 @@ data class LicenseState(
 
 data class OrbiUiState(
     val settings: Settings = Settings(),
-    val appVersionLabel: String = "2.0.8",
+    val appVersionLabel: String = "2.0.9",
     val turns: List<Turn> = emptyList(),
     val draft: String = "",
     val draftFromSpeech: Boolean = false,
@@ -278,6 +308,7 @@ data class OrbiUiState(
     val monthlyCredits: MonthlyCreditSnapshot = MonthlyCreditSnapshot(),
     val discoveredGeminiModels: List<String> = emptyList(),
     val discoveredOpenRouterFreeModels: List<String> = emptyList(),
+    val discoveredClaudeModels: List<String> = emptyList(),
     val providerModelsBusy: Boolean = false,
     val providerModelsMessage: String? = null,
     val providerModelsOk: Boolean? = null,

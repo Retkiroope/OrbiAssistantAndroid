@@ -119,11 +119,12 @@ class OrbiCoreTest {
 
     @Test
     fun modelsRemoveBrokenGemini25GemmaAndGroqAndIncludeFreeOpenRouter() {
-        // Broken Gemini 2.5 and Gemma models auto-migrate to Gemini 3.8 Flash
-        assertEquals("gemini-3.8-flash", Models.resolve(Provider.GEMINI, "gemini-2.5-flash"))
-        assertEquals("gemini-3.8-flash", Models.resolve(Provider.GEMINI, "gemma-3-27b-it"))
+        // Broken Gemini 2.5 and Gemma models auto-migrate to Gemini 4 Hydrogen (current default)
+        assertEquals("gemini-4-hydrogen", Models.resolve(Provider.GEMINI, "gemini-2.5-flash"))
+        assertEquals("gemini-4-hydrogen", Models.resolve(Provider.GEMINI, "gemma-3-27b-it"))
         assertEquals("gemini-3.5-flash-lite", Models.resolve(Provider.GEMINI, "gemini-3.5-flash-lite"))
         assertEquals("claude-sonnet-5-5", Models.resolve(Provider.CLAUDE, "claude-sonnet-5-5"))
+        assertEquals("claude-fable-5-2", Models.resolve(Provider.CLAUDE, "claude-fable-5-2"))
         assertEquals("orbi-tools", Models.resolve(Provider.ORBI_TOOLS, null))
 
         // No 2.5 or Gemma models remain in Gemini catalog

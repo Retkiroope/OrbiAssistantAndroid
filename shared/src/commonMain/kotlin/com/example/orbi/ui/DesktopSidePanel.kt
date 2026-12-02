@@ -146,6 +146,7 @@ fun DesktopSidePanel(
             DesktopPanelTab.SETTINGS -> {
                 controller.refreshPlatformStatus()
                 controller.desktopRefreshLocalAi()
+                controller.desktopRefreshCustomModels()
             }
             DesktopPanelTab.STEPS -> Unit
         }
@@ -1785,12 +1786,319 @@ private fun DesktopAiAndPcSubTab(
         )
     }
 
+    // 5. SEARCH & ADD MODELS (Live provider search + permanent custom models)
+    val cat = d.modelCatalog
+    var searchProvider by remember { mutableStateOf(cat.provider.ifBlank { "gemini" }) }
+    var searchQuery by remember { mutableStateOf(cat.query) }
+    var searchFreeOnly by remember { mutableStateOf(cat.freeOnly) }
+    var manualModelId by remember { mutableStateOf("") }
+
+    PanelSectionLabel(lang.t("SEARCH & ADD MODELS", "HAE JA LISÄÄ MALLEJA"))
+    PanelCard {
+        Text(
+            text = lang.t(
+                "Search live models from Gemini, OpenRouter, Claude, or Ollama and add them directly to Orbi's model menu.",
+                "Hae toimivia malleja Geministä, OpenRouterista, Claudesta tai Ollamasta ja lisää ne suoraan Orbin mallivalikkoon.",
+            ),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+
+        val searchProviders = listOf(
+            "gemini" to "Gemini",
+            "openrouter" to "OpenRouter",
+            "claude" to "Claude",
+            "local" to "Ollama",
+        )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            for ((code, lbl) in searchProviders) {
+                if (searchProvider == code) {
+                    PanelPrimaryButton(
+                        label = lbl,
+                        onClick = {
+                            searchProvider = code
+                            controller.desktopSearchModels(code, searchQuery.trim(), searchFreeOnly, refresh = false)
+                        },
+                    )
+                } else {
+                    PanelSmallButton(
+                        label = lbl,
+                        onClick = {
+                            searchProvider = code
+                            controller.desktopSearchModels(code, searchQuery.trim(), searchFreeOnly, refresh = false)
+                        },
+                    )
+                }
+            }
+        }
+
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            OutlinedTextField(
+                value = searchQuery,
+                onValueChange = { searchQuery = it },
+                placeholder = {
+                    Text(
+                        lang.t("Search (e.g. hydrogen, fable, deepseek, qwen)…", "Hae (esim. hydrogen, fable, deepseek, qwen)…"),
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                },
+                singleLine = true,
+                colors = panelTextFieldColors(),
+                shape = RoundedCornerShape(11.dp),
+                modifier = Modifier.weight(1f).testTag("desktop_model_search_input"),
+            )
+            PanelPrimaryButton(
+                label = if (cat.busy) lang.t("…", "…") else lang.t("Search", "Hae"),
+                enabled = !cat.busy && d.bridgeConnected,
+                onClick = {
+                    controller.desktopSearchModels(searchProvider, searchQuery.trim(), searchFreeOnly, refresh = false)
+                },
+                modifier = Modifier.testTag("desktop_model_search_button"),
+            )
+            IconButton(
+                onClick = {
+                    controller.desktopSearchModels(searchProvider, searchQuery.trim(), searchFreeOnly, refresh = true)
+                },
+                enabled = !cat.busy && d.bridgeConnected,
+                modifier = Modifier.size(34.dp),
+            ) {
+                Icon(
+                    imageVector = Icons.Filled.Refresh,
+                    contentDescription = lang.t("Refresh live list", "Päivitä mallilista"),
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                    modifier = Modifier.size(16.dp),
+                )
+            }
+        }
+
+        if (searchProvider == "openrouter" || searchProvider == "gemini") {
+            SettingsToggleRow(
+                label = lang.t("Free ($0) models only", "Vain ilmaiset (0 €) mallit"),
+                hint = lang.t("Filter live results to free-tier models.", "Suodata tulokset vain ilmaisiin malleihin."),
+                checked = searchFreeOnly,
+                testTag = "desktop_model_search_free_only",
+                onCheckedChange = { checked ->
+                    searchFreeOnly = checked
+                    controller.desktopSearchModels(searchProvider, searchQuery.trim(), checked, refresh = false)
+                },
+            )
+        }
+
+        if (cat.error.isNotBlank()) {
+            Text(
+                text = cat.error,
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.error,
+            )
+        }
+
+        if (cat.results.isNotEmpty() && cat.provider == searchProvider) {
+            Text(
+                text = lang.t(
+                    "Showing ${minOf(cat.results.size, 20)} of ${cat.total} models",
+                    "Näytetään ${minOf(cat.results.size, 20)} / ${cat.total} mallia",
+                ),
+                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                for (item in cat.results.take(20)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(11.dp))
+                            .background(Color(0xFF11151E))
+                            .border(
+                                1.dp,
+                                if (item.alreadyInOrbi) Color(0x55B8FF00) else Color(0xFF262D3E),
+                                RoundedCornerShape(11.dp),
+                            )
+                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            ) {
+                                Text(
+                                    text = item.name,
+                                    style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                    color = MaterialTheme.colorScheme.onSurface,
+                                    maxLines = 1,
+                                    overflow = TextOverflow.Ellipsis,
+                                    modifier = Modifier.weight(1f, fill = false),
+                                )
+                                Text(
+                                    text = if (item.isFree) "FREE" else "PAID",
+                                    style = MaterialTheme.typography.labelSmall.copy(
+                                        fontFamily = JetBrainsMonoFontFamily,
+                                        fontWeight = FontWeight.Bold,
+                                    ),
+                                    color = if (item.isFree) MaterialTheme.colorScheme.primary else Color(0xFFFFB020),
+                                    modifier = Modifier
+                                        .clip(RoundedCornerShape(5.dp))
+                                        .background(if (item.isFree) Color(0xFF1D2808) else Color(0xFF2D2108))
+                                        .padding(horizontal = 5.dp, vertical = 1.dp),
+                                )
+                            }
+                            Text(
+                                text = item.id,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+
+                        if (item.alreadyInOrbi) {
+                            PanelSmallButton(
+                                label = lang.t("Use", "Käytä"),
+                                onClick = { controller.desktopSelectHostModel(searchProvider, item.id) },
+                            )
+                            if (item.isCustom) {
+                                IconButton(
+                                    onClick = { controller.desktopRemoveCustomModel(searchProvider, item.id) },
+                                    modifier = Modifier.size(30.dp),
+                                ) {
+                                    Icon(
+                                        imageVector = Icons.Filled.Delete,
+                                        contentDescription = lang.t("Remove", "Poista"),
+                                        tint = MaterialTheme.colorScheme.error,
+                                        modifier = Modifier.size(15.dp),
+                                    )
+                                }
+                            }
+                        } else {
+                            PanelPrimaryButton(
+                                label = lang.t("+ Add", "+ Lisää"),
+                                onClick = {
+                                    controller.desktopAddCustomModel(
+                                        mode = searchProvider,
+                                        id = item.id,
+                                        name = item.name,
+                                        desc = item.desc,
+                                    )
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // Manual custom model ID input
+        HorizontalDivider(color = Color(0xFF262D3E))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            OutlinedTextField(
+                value = manualModelId,
+                onValueChange = { manualModelId = it },
+                placeholder = {
+                    Text(
+                        text = when (searchProvider) {
+                            "gemini" -> "Custom ID (e.g. gemini-4-hydrogen)"
+                            "openrouter" -> "Custom ID (e.g. deepseek/deepseek-r1:free)"
+                            "claude" -> "Custom ID (e.g. claude-fable-5-2)"
+                            else -> "Ollama tag (e.g. qwen3:4b)"
+                        },
+                        style = MaterialTheme.typography.bodySmall,
+                    )
+                },
+                singleLine = true,
+                colors = panelTextFieldColors(),
+                shape = RoundedCornerShape(11.dp),
+                modifier = Modifier.weight(1f),
+            )
+            PanelSmallButton(
+                label = lang.t("+ Add ID", "+ Lisää ID"),
+                enabled = manualModelId.isNotBlank() && d.bridgeConnected,
+                onClick = {
+                    val mid = manualModelId.trim()
+                    if (mid.isNotEmpty()) {
+                        controller.desktopAddCustomModel(mode = searchProvider, id = mid)
+                        manualModelId = ""
+                    }
+                },
+            )
+        }
+
+        if (cat.customModels.isNotEmpty()) {
+            Text(
+                text = lang.t("ADDED TO ORBI (${cat.customModels.size})", "LISÄTYT MALLIT (${cat.customModels.size})"),
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.ExtraBold),
+                color = MaterialTheme.colorScheme.primary,
+            )
+            Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                for (cm in cat.customModels) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(Color(0xFF131924))
+                            .border(1.dp, Color(0xFF2B3548), RoundedCornerShape(10.dp))
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        Column(modifier = Modifier.weight(1f)) {
+                            Text(
+                                text = "${cm.name} · ${cm.mode}",
+                                style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.SemiBold),
+                                color = MaterialTheme.colorScheme.onSurface,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                            Text(
+                                text = cm.id,
+                                style = MaterialTheme.typography.labelSmall.copy(fontFamily = JetBrainsMonoFontFamily),
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                            )
+                        }
+                        PanelSmallButton(
+                            label = lang.t("Use", "Käytä"),
+                            onClick = { controller.desktopSelectHostModel(cm.mode, cm.id) },
+                        )
+                        IconButton(
+                            onClick = { controller.desktopRemoveCustomModel(cm.mode, cm.id) },
+                            modifier = Modifier.size(28.dp),
+                        ) {
+                            Icon(
+                                imageVector = Icons.Filled.Delete,
+                                contentDescription = lang.t("Remove", "Poista"),
+                                tint = MaterialTheme.colorScheme.error,
+                                modifier = Modifier.size(15.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+
     // 2. LOCAL AI (OLLAMA)
     PanelSectionLabel(lang.t("LOCAL AI (OLLAMA · OFFLINE & SMART COMMANDS)", "PAIKALLINEN AI (OLLAMA)"))
     PanelCard {
         val defaultModels = remember {
             listOf(
                 DesktopLocalAiModelOption("qwen2.5:3b", "Qwen 2.5 3B", "Balanced & smart (~1.9 GB)"),
+                DesktopLocalAiModelOption("qwen3:4b", "Qwen 3 4B", "Newer smart & fast reasoning (~2.5 GB)"),
+                DesktopLocalAiModelOption("gemma4:e4b", "Gemma 4 E4B", "Newest Google local model (~3.6 GB)"),
                 DesktopLocalAiModelOption("qwen2.5:1.5b", "Qwen 2.5 1.5B", "Fastest & lightest (~1.0 GB)"),
                 DesktopLocalAiModelOption("qwen2.5:7b", "Qwen 2.5 7B", "Smartest local (~4.7 GB)"),
                 DesktopLocalAiModelOption("llama3.2:3b", "Llama 3.2 3B", "Fast everyday chat (~2.0 GB)"),
